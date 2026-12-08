@@ -21,21 +21,23 @@ record lengths when choosing compiler flags.
 
 ## ze7 wave ramp
 
-On CRC, `qsub les.run` from `cases/ze7` requests 128 ranks using the module
-stack above. The supplied `params.in` reads
-`/groups/drichte2/drichte2/NTLP-wavy-codex/ze7/u.mp.ze7001` through `path_ran`.
-Use a flat ze7 volume generated on the same grid and domain. The binary
-volume supplies the flow fields only. The solver starts at time zero
-using the geometry and forcing in `params.in` and needs only the volume file.
+Keep `params.in` and `les.run` in a separate run directory on CRC. In
+`les.run`, point to the repository's `src/lesmpi.a` and pass the run
+directory's `params.in` as its argument. Submit with `qsub les.run` from
+the run directory.
 
 `ncpu_s` sets the number of MPI ranks per horizontal slab. The total rank
 count must be a multiple of `ncpu_s`, and the slabs must divide the vertical
 grid evenly. The mesh is built at Peter's 512 × 512 × 512 size.
 
-The launcher creates the `wave-ramp` subdirectory under `ze7`, where the
-example writes new histories, slices, and checkpoints. The Imelda-based
-spectrum grows over 200 s after a short delay. Output cadence is in steps,
-so check the elapsed simulation time to confirm that the ramp completed.
+For a wave ramp from flat turbulence, set `path_ran` to a flat ze7 volume
+generated on the same grid and domain. Set `iti = 0`, `itn = 0`,
+`path_res = ''`, `iflat = 2`, and `i_move_step = 1`. The solver loads the
+flow fields and starts the clock at zero using the geometry and forcing in
+`params.in`. Set `path_seed` to a fresh output directory for histories,
+slices, and checkpoints, and create that directory before launch. The
+Imelda-based spectrum uses `i_spec = 2`. Set the delay and duration in
+seconds with `wave_ramp_delay` and `wave_ramp_duration`.
 
 For a flat start from prescribed profiles, clear both `path_ran` and
 `path_res`, set `iti = 0`, `iflat = 0`, and `i_move_step = -1`, and choose
@@ -49,9 +51,8 @@ the wave-start step and seed when continuing an existing wavy run.
 Set `iviz` in `&step_params` to a positive interval, for example `iviz = 25`.
 The solver writes `viz.nc` in `path_seed` on multiples of that interval at
 or after `it_viz`. Use `viz_i`, `viz_j`, and `viz_k` in
-`&computational_params` to select one-based YZ, XZ, and XY indices. The
-example selects two near-surface XY levels and one vertical cut in each
-direction. Omit an orientation or set its list to zero to skip it when
+`&computational_params` to select one-based YZ, XZ, and XY indices.
+Omit an orientation or set its list to zero to skip it when
 another orientation is selected. If all three lists are omitted, the solver
 uses Peter's original slice locations.
 
