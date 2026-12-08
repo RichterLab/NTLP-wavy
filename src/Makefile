@@ -12,11 +12,17 @@ NETCDF_FFLAGS ?= $(shell $(NF_CONFIG) --fflags)
 NETCDF_LIBS ?= $(shell $(NF_CONFIG) --flibs)
 endif
 
-OBJECTS = fft.o modules.o netcdf_io.o subroutines.o particleSubs.o \
+MKL_FFLAGS ?= $(if $(MKLROOT),-I$(MKLROOT)/include/fftw)
+MKL_LIBS ?= -qmkl
+
+OBJECTS = fft.o modules.o netcdf_io.o subroutines.o waveSubs.o \
           boundarySubs.o ioSubs.o les.o
 
 lesmpi.a: $(OBJECTS)
-	$(FC) $(FFLAGS) $(LDFLAGS) -o $@ $^ $(NETCDF_LIBS) $(LDLIBS)
+	$(FC) $(FFLAGS) $(LDFLAGS) -o $@ $^ $(NETCDF_LIBS) $(MKL_LIBS) $(LDLIBS)
+
+modules.o: modules.F
+	$(FC) $(CPPFLAGS) $(FFLAGS) $(MKL_FFLAGS) -c $<
 
 %.o: %.f
 	$(FC) $(FFLAGS) -c $<
@@ -28,8 +34,8 @@ lesmpi.a: $(OBJECTS)
 	$(FC) $(FFLAGS) $(NETCDF_FFLAGS) -c $<
 
 # modules.F supplies the shared Fortran modules used by the solver.
-netcdf_io.o subroutines.o particleSubs.o boundarySubs.o ioSubs.o les.o: modules.o
-subroutines.o les.o: netcdf_io.o
+netcdf_io.o subroutines.o waveSubs.o boundarySubs.o ioSubs.o les.o: modules.o
+les.o: netcdf_io.o
 
 .PHONY: clean
 clean:

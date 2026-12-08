@@ -1,0 +1,58 @@
+&step_params
+  iti = 0
+  itmax = 20       ! Short first check. Extend for the flat spin-up.
+  itstr = 1
+  it_his = 1
+  itn = 0          ! Last checkpoint index. The first new file uses 001.
+  imean = 5
+  ihst = 5
+  iviz = -1
+  itape = 20       ! Write a checkpoint at the end of this check.
+  cfl = 0.5
+  ifix_dt = 0
+/
+&io_params
+  case_inp = 'ze7'
+  path_seed = '.'  ! Output directory, relative to the run directory.
+  path_res = ''    ! Restart volume. Its companion file ends in .con.
+/
+&computational_params
+  ncpu_s = 64      ! MPI ranks per horizontal slab. Peter used 1024 ranks.
+  iflat = 0
+  ifree = 2
+  iz_space = 5
+  ibuoy = 1
+  iupwnd = 1
+  iskew = 1
+  lpbc = 2
+  no_pgrad = 1
+  i_fft = 1
+  i_sponge = 1
+/
+&physical_params
+  domain_x = 3000.0                     ! m
+  domain_y = 3000.0                     ! m
+  domain_z = 1500.0                     ! m
+  first_face_height = 1.0               ! m
+  initial_boundary_layer_height = 400.0 ! m, grid initialization
+  roughness = 0.001                     ! m
+  gravity = 9.81                        ! m/s^2
+  reference_temperature = 290.0        ! K
+  surface_temperature = 300.0          ! K
+  free_atmosphere_gradient = 0.003     ! K/m
+  geostrophic_u = 28.0                  ! m/s
+  geostrophic_v = 0.0                   ! m/s
+  coriolis = 1.0e-4                     ! 1/s
+  heat_flux = 0.01                      ! K m/s
+  spinup_heat_flux = 0.2                ! K m/s
+  spinup_heat_steps = 10000
+/
+&wave_params
+  i_move_step = -1         ! Keep the mesh stationary.
+  i_spec = 2               ! Imelda-based Donelan spectrum.
+  i_dir = 1
+  wave_seed = 1
+  wave_cutoff_divisor = 3
+  wave_ramp_delay = 0.5    ! s
+  wave_ramp_duration = 200.0
+/

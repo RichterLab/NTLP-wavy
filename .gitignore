@@ -11,6 +11,11 @@
 !src
 !ExRun_Mono
 !ExRun_Real
+!/cases
+/cases/*
+!/cases/ze7
+/cases/ze7/*
+!/cases/ze7/params.in
 
 # Local Fortran build outputs
 /src/*.o

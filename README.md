@@ -13,33 +13,43 @@ make -C src
 The executable is `src/lesmpi.a`. The Makefile defaults to
 `mpiifort -fc=ifx` and gets NetCDF-Fortran flags from `nf-config`. If the
 cluster module sets `NETCDFBASE`, Make uses its include and library
-directories instead. Pass `FC` and `FFLAGS` to Make to use a different toolchain,
-preserving 4-byte default integers, 8-byte default reals, and byte-based
-Fortran record lengths.
+directories instead. The `ze7` solver uses MKL's FFTW interface. The defaults
+use the headers under `MKLROOT` and link with `-qmkl`. Pass `MKL_FFLAGS` and
+`MKL_LIBS` to Make if the cluster uses different include or link flags.
+Keep 4-byte default integers, 8-byte default reals, and byte-based Fortran
+record lengths when choosing compiler flags.
 
-You can use the copyRun script to create new runs based on the files and
-parameters of an old run.  The script automatically updates path_seed in
-params.in and the job name in les.run.  The command syntax is ``` ./copyRun
-oldRun newRun -param1 value -param2 value -paramN value ```.  For example, 
-to create a new run called run1 based on ExRun_Real, but change the number 
-of particles and the number of time steps:  
+## ze7 flat start
 
----
-./copyRun ExRun_Real run1 -tnumpart 9e6 -itmax 100000  
+Copy `cases/ze7/params.in` into a new run directory on scratch. From that
+directory, launch the executable with the run file as its argument. For
+example, in an allocation with Peter's 1024-rank layout:
 
----
+```sh
+export OMP_NUM_THREADS=1
+mpirun -n 1024 /path/to/NTLP-wavy/src/lesmpi.a params.in
+```
 
-Finally, navigate to the newly created run1 directory and queue the run with:  
+`ncpu_s` sets the number of MPI ranks per horizontal slab. The total rank
+count must be a multiple of `ncpu_s`, and the slabs must divide the vertical
+grid evenly. The mesh is built at Peter's 512 × 512 × 512 size.
+Output goes to `path_seed`, which defaults to the current run directory and
+must exist.
 
----
-cd run1  
-qsub les.run  
+The example starts flat and runs for 20 steps. It writes `history.nc` and
+checkpoint `u.mp.ze7001` with its `.con` companion at step 20. Extend the flat
+run for the turbulence spin-up. To check a continuation, set `iti = 20`,
+`itn = 1`, a larger `itmax`, and `path_res` to that checkpoint volume.
+Use a separate output directory to start a new NetCDF history. If continuing
+in place, the writer appends only when the existing history ends at or before
+the selected checkpoint step and uses the same grid and wave settings.
+The checkpoint carries the initialized grid and background state into the
+continuation. The run log prints the effective state after loading it.
 
----
+For a flat-to-wavy continuation, set `iflat = 2` and `i_move_step = iti + 1`
+as an integer step number. Keep the same wave seed and wave-start step when
+resuming a wavy checkpoint. The default ramp duration is 200 s. The flat
+start is the first cluster validation case, followed by the wave ramp.
 
-The les.run script will create a matching set of directories in your scratch365
-drive.  This is where you will find the simulation output files. 
-
-Also note the helper scripts ```report``` and ```clean```. The report script 
-simply tails the run log to the screen.  The clean script deletes files created
-during the run, including all files in the run's scratch directory.
+`ExRun_Mono`, `ExRun_Real`, and `copyRun` describe the earlier spray solver's
+run setup. Use the `ze7` namelist for this fluid-only branch.
