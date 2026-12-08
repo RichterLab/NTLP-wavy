@@ -51,6 +51,8 @@ module netcdf_io
   integer :: t_wp_id
   integer :: t_tau_id
   integer :: t_tran_id
+  logical :: wxym_on_faces, wps_on_faces, t_diss_on_faces
+  logical :: drg_zs_x_on_faces, drg_zs_y_on_faces
 
 contains
 
@@ -92,8 +94,20 @@ contains
       if (stored_ramp_delay /= wave_ramp_delay .or. stored_ramp_duration /= wave_ramp_duration) &
         call fail('Wave ramp differs from the history file. Use a new output directory.')
       call history_variables
+      call check(nf90_inq_dimid(ncid, "zu", zu_dim))
+      call check(nf90_inq_dimid(ncid, "zw", zw_dim))
+      wxym_on_faces = history_profile_on_faces(wxym_id, zu_dim, zw_dim, time_dim)
+      wps_on_faces = history_profile_on_faces(wps_id, zu_dim, zw_dim, time_dim)
+      t_diss_on_faces = history_profile_on_faces(t_diss_id, zu_dim, zw_dim, time_dim)
+      drg_zs_x_on_faces = history_profile_on_faces(drg_zs_x_id, zu_dim, zw_dim, time_dim)
+      drg_zs_y_on_faces = history_profile_on_faces(drg_zs_y_id, zu_dim, zw_dim, time_dim)
       record_index = record_index + 1
     else
+      wxym_on_faces = .false.
+      wps_on_faces = .false.
+      t_diss_on_faces = .false.
+      drg_zs_x_on_faces = .true.
+      drg_zs_y_on_faces = .true.
       call check(nf90_create(history_path, nf90_noclobber, ncid))
       call check(nf90_put_att(ncid, nf90_global, "case", case))
       call check(nf90_put_att(ncid, nf90_global, "iflat", iflat))
@@ -129,7 +143,7 @@ contains
       call define_real("vxym", "m s-1", "Mean spanwise velocity", &
                        [zu_dim, time_dim], vxym_id)
       call define_real("wxym", "m s-1", "Mean vertical velocity", &
-                       [zw_dim, time_dim], wxym_id)
+                       [zu_dim, time_dim], wxym_id)
       call define_real("txym", "K", "Mean potential temperature", &
                        [zu_dim, time_dim], txym_id)
       call define_real("ups", "m2 s-2", "Streamwise velocity variance", &
@@ -137,7 +151,7 @@ contains
       call define_real("vps", "m2 s-2", "Spanwise velocity variance", &
                        [zu_dim, time_dim], vps_id)
       call define_real("wps", "m2 s-2", "Vertical velocity variance", &
-                       [zw_dim, time_dim], wps_id)
+                       [zu_dim, time_dim], wps_id)
       call define_real("tps", "K2", "Potential temperature variance", &
                        [zu_dim, time_dim], tps_id)
       call define_real("uwle", "m2 s-2", "Resolved streamwise momentum flux", &
@@ -162,10 +176,10 @@ contains
                        [zu_dim, time_dim], drg_z_x_id)
       call define_real("drg_z_y", "m2 s-2", "Spanwise pressure stress profile", &
                        [zu_dim, time_dim], drg_z_y_id)
-      call define_real("drg_zs_x", "m2 s-2", "Streamwise pressure stress with surface metrics", &
-                       [zu_dim, time_dim], drg_zs_x_id)
-      call define_real("drg_zs_y", "m2 s-2", "Spanwise pressure stress with surface metrics", &
-                       [zu_dim, time_dim], drg_zs_y_id)
+      call define_real("drg_zs_x", "m2 s-2", "Streamwise pressure stress interpolated to vertical faces", &
+                       [zw_dim, time_dim], drg_zs_x_id)
+      call define_real("drg_zs_y", "m2 s-2", "Spanwise pressure stress interpolated to vertical faces", &
+                       [zw_dim, time_dim], drg_zs_y_id)
       call define_real("englez", "m2 s-2", "Resolved turbulent kinetic energy", &
                        [zu_dim, time_dim], englez_id)
       call define_real("eavg", "m2 s-2", "Subgrid turbulent kinetic energy", &
@@ -177,7 +191,7 @@ contains
       call define_real("t_buoy", "m2 s-3", "Buoyancy production", &
                        [zw_dim, time_dim], t_buoy_id)
       call define_real("t_diss", "m2 s-3", "Dissipation term in the solver budget", &
-                       [zw_dim, time_dim], t_diss_id)
+                       [zu_dim, time_dim], t_diss_id)
       call define_real("t_wq", "m2 s-3", "Turbulent transport", &
                        [zw_dim, time_dim], t_wq_id)
       call define_real("t_wp", "m2 s-3", "Pressure transport", &
@@ -244,6 +258,7 @@ contains
     use con_data, only: time, dt, utau, uwsfc, vwsfc, drg_x, drg_y, zi, wtsfc
     use con_stats, only: divz, uxym, vxym, wxym, txym, ups, vps, wps, tps, &
                          uwle, uwsb, uw_tot, vwle, vwsb, vw_tot, wtle, wtsb, wt_tot, &
+                         uwsb_surface, vwsb_surface, wtsb_surface, &
                          drg_z_x, drg_z_y, drg_zs_x, drg_zs_y, englez, &
                          t_rprod, t_sprod, t_buoy, t_diss, t_wq, t_wp, t_tau, t_tran
     integer, intent(in) :: it
@@ -262,31 +277,32 @@ contains
     call check(nf90_put_var(ncid, divgmax_id, maxval(divz(1:nnz)), start=[record_index]))
     call put_profile(uxym_id, uxym(1:nnz))
     call put_profile(vxym_id, vxym(1:nnz))
-    call put_profile(wxym_id, [real(nf90_fill_double), wxym(1:nnz)])
+    call put_profile_on_file_grid(wxym_id, wxym(1:nnz), wxym_on_faces)
     call put_profile(txym_id, txym(1:nnz,1))
     call put_profile(ups_id, ups(1:nnz))
     call put_profile(vps_id, vps(1:nnz))
-    call put_profile(wps_id, [real(nf90_fill_double), wps(1:nnz)])
+    call put_profile_on_file_grid(wps_id, wps(1:nnz), wps_on_faces)
     call put_profile(tps_id, tps(1:nnz,1))
-    call put_profile(uwle_id, [real(nf90_fill_double), uwle(1:nnz)])
-    call put_profile(uwsb_id, [real(nf90_fill_double), uwsb(1:nnz)])
-    call put_profile(uw_tot_id, [real(nf90_fill_double), uw_tot(1:nnz)])
-    call put_profile(vwle_id, [real(nf90_fill_double), vwle(1:nnz)])
-    call put_profile(vwsb_id, [real(nf90_fill_double), vwsb(1:nnz)])
-    call put_profile(vw_tot_id, [real(nf90_fill_double), vw_tot(1:nnz)])
-    call put_profile(wtle_id, [real(nf90_fill_double), wtle(1:nnz,1)])
-    call put_profile(wtsb_id, [real(nf90_fill_double), wtsb(1:nnz,1)])
-    call put_profile(wt_tot_id, [real(nf90_fill_double), wt_tot(1:nnz,1)])
+    ! The no-through-flow condition makes the resolved surface flux zero.
+    call put_profile(uwle_id, [0.0, uwle(1:nnz)])
+    call put_profile(uwsb_id, [uwsb_surface, uwsb(1:nnz)])
+    call put_profile(uw_tot_id, [uwsb_surface, uw_tot(1:nnz)])
+    call put_profile(vwle_id, [0.0, vwle(1:nnz)])
+    call put_profile(vwsb_id, [vwsb_surface, vwsb(1:nnz)])
+    call put_profile(vw_tot_id, [vwsb_surface, vw_tot(1:nnz)])
+    call put_profile(wtle_id, [0.0, wtle(1:nnz,1)])
+    call put_profile(wtsb_id, [wtsb_surface, wtsb(1:nnz,1)])
+    call put_profile(wt_tot_id, [wtsb_surface, wt_tot(1:nnz,1)])
     call put_profile(drg_z_x_id, drg_z_x(1:nnz))
     call put_profile(drg_z_y_id, drg_z_y(1:nnz))
-    call put_profile(drg_zs_x_id, drg_zs_x(1:nnz))
-    call put_profile(drg_zs_y_id, drg_zs_y(1:nnz))
+    call put_profile_on_file_grid(drg_zs_x_id, drg_zs_x(1:nnz), drg_zs_x_on_faces)
+    call put_profile_on_file_grid(drg_zs_y_id, drg_zs_y(1:nnz), drg_zs_y_on_faces)
     call put_profile(englez_id, englez(1:nnz))
     call put_profile(eavg_id, eavg(1:nnz))
     call put_profile(t_rprod_id, [real(nf90_fill_double), t_rprod(1:nnz)])
     call put_profile(t_sprod_id, [real(nf90_fill_double), t_sprod(1:nnz)])
     call put_profile(t_buoy_id, [real(nf90_fill_double), t_buoy(1:nnz)])
-    call put_profile(t_diss_id, [real(nf90_fill_double), t_diss(1:nnz)])
+    call put_profile_on_file_grid(t_diss_id, t_diss(1:nnz), t_diss_on_faces)
     call put_profile(t_wq_id, [real(nf90_fill_double), t_wq(1:nnz)])
     call put_profile(t_wp_id, [real(nf90_fill_double), t_wp(1:nnz)])
     call put_profile(t_tau_id, [real(nf90_fill_double), t_tau(1:nnz)])
@@ -332,6 +348,31 @@ contains
     if (len_trim(units) > 0) call check(nf90_put_att(ncid, varid, "units", units))
     call check(nf90_put_att(ncid, varid, "long_name", description))
   end subroutine define_real
+
+  logical function history_profile_on_faces(varid, zu_dim, zw_dim, time_dim) result(on_faces)
+    integer, intent(in) :: varid, zu_dim, zw_dim, time_dim
+    integer :: rank, dims(nf90_max_var_dims)
+    character(len=nf90_max_name) :: name
+
+    call check(nf90_inquire_variable(ncid, varid, name=name, ndims=rank, dimids=dims))
+    if (rank /= 2) call fail('Unexpected dimensions for '//trim(name)//'. Use a new history file.')
+    if (dims(2) /= time_dim .or. (dims(1) /= zu_dim .and. dims(1) /= zw_dim)) &
+      call fail('Unexpected dimensions for '//trim(name)//'. Use a new history file.')
+    on_faces = dims(1) == zw_dim
+  end function history_profile_on_faces
+
+  subroutine put_profile_on_file_grid(varid, values, on_faces)
+    integer, intent(in) :: varid
+    real, intent(in) :: values(:)
+    logical, intent(in) :: on_faces
+
+    ! Appending to a history keeps the existing variable layout and its surface padding.
+    if (on_faces) then
+      call put_profile(varid, [real(nf90_fill_double), values])
+    else
+      call put_profile(varid, values)
+    end if
+  end subroutine put_profile_on_file_grid
 
   subroutine put_profile(varid, values)
     integer, intent(in) :: varid

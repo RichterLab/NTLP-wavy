@@ -1020,7 +1020,7 @@ c
       integer istatus(mpi_status_size)
 c
       parameter(js = 7, ns = 3, nstat = js + ns*nscl)
-      real stat(1:nnz,nstat)
+      real stat(1:nnz,nstat), surface_flux(3)
 c
 c ------ temp arrays to hold rhs from step n-1 and
 c        field variables from step n
@@ -1068,6 +1068,20 @@ c
       do l=1,nscl
          call rhs_scl(istep,l)
       enddo
+c
+c -------- collect lower-face SGS fluxes at the same stage as profiles
+c
+      if(istep .eq. 1 .and. mhis) then
+         surface_flux = 0.0
+         if(izs .eq. 1) surface_flux =
+     +                  [uwsb_surface,vwsb_surface,wtsb_surface]
+         call mpi_sum_z(surface_flux,i_root,myid,3,0)
+         if(l_root) then
+            uwsb_surface = surface_flux(1)
+            vwsb_surface = surface_flux(2)
+            wtsb_surface = surface_flux(3)
+         endif
+      endif
 c
 c ---------- gather stat sums on root processor
 c            using mpi_reduction over all processors
@@ -1330,6 +1344,7 @@ c
       real fnt4(nnx,iys:iye), fnt5(nnx,iys:iye)
       real tauij(nnx,iys:iye,6,2), sij(nnx,iys:iye,6)
       real pm_z(1:nnz)
+      logical save_lower_stress
 c
       if(iskew .eq. 0) then
          upfac = 0.5
@@ -1538,6 +1553,10 @@ c
 c ----------- SGS z-contributions
 c
       if(izs .eq. 1) then
+         if(istep .eq. 1 .and. mhis) then
+            uwsb_surface = 0.0
+            vwsb_surface = 0.0
+         endif
          do j=iys,iye
          do i=1,nnx
             tauij(i,j,1,2) = -t11bc(i,j)
@@ -1583,6 +1602,7 @@ c
          uw_sum = 0.0
          vw_sum = 0.0
          ww_sum = 0.0
+         save_lower_stress = istep .eq. 1 .and. mhis .and. k .eq. 1
          do j=iys,iye
          do i=1,nnx
             gm_xu     = weit(k)*gm(i,j,kp1,1)*gm(i,j,kp1,2) +
@@ -1597,12 +1617,14 @@ c
      +                  tauij(i,j,3,2)
             tau_lo    = tauij(i,j,1,1)*gm_xl + tauij(i,j,2,1)*gm_yl +
      +                  tauij(i,j,3,1)
+            if(save_lower_stress) uwsb_surface = uwsb_surface - tau_lo
             uw_sum    = uw_sum + tau_up
             r1(i,j,k) = r1(i,j,k) + (tau_up - tau_lo)*dzw_i(k)
             tau_up    = tauij(i,j,2,2)*gm_xu + tauij(i,j,4,2)*gm_yu +
      +                  tauij(i,j,5,2)
             tau_lo    = tauij(i,j,2,1)*gm_xl + tauij(i,j,4,1)*gm_yl +
      +                  tauij(i,j,5,1)
+            if(save_lower_stress) vwsb_surface = vwsb_surface - tau_lo
             vw_sum    = vw_sum + tau_up
             r2(i,j,k) = r2(i,j,k) + (tau_up - tau_lo)*dzw_i(k)
             tau_up    = tauij(i,j,3,2)*gm_xu + tauij(i,j,5,2)*gm_yu +
@@ -1616,6 +1638,10 @@ c
 c
 c -------- save SGS fluxes for printout
 c
+      if(save_lower_stress) then
+         uwsb_surface = uwsb_surface*fnxy
+         vwsb_surface = vwsb_surface*fnxy
+      endif
       if(istep .eq. 1) then
          tr_tau(k) = 0.0
          do j=iys,iye
@@ -2330,6 +2356,8 @@ c
 c -------- save SGS fluxes for printout, gather sums on exit
 c
          if(istep .eq. 1) then
+            if(mhis .and. k .eq. 1 .and. iscl .eq. 1)
+     +         wtsb_surface = -sum(tflx(:,:,3,1))*fnxy
             wtsb(k,iscl) = 0.0
             do j=iys,iye
             do i=1,nnx

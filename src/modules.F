@@ -375,6 +375,8 @@ c ----------------------------------------------------------------------
         real ::  dfac(maxnz)
         end type con_s
         type(con_s), target :: c_s
+c       Lower-face diagnostics are computed each output step.
+        real :: uwsb_surface, vwsb_surface, wtsb_surface
         real, pointer ::
      +           wwsb(:), engz(:), engsbz(:),
      +           englez(:), uxym(:), vxym(:), wxym(:), pm(:),
