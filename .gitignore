@@ -12,8 +12,8 @@
 !ExRun_Mono
 !ExRun_Real
 
-# Ignore everything but Makefile in build to prevent pushing build files
-!build
-build/*
-!build/Makefile
+# Local Fortran build outputs
+/src/*.o
+/src/*.mod
+/src/lesmpi.a
 

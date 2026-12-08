@@ -17,10 +17,10 @@ if [ $# -eq 0 ]; then
   homedir=$(pwd);
 fi
 
-# Make sure build directory is adjacent
-if !(echo $(ls $homedir/..) | grep -q "build"); then
-  echo "Invalid directory: "$homedir
-  echo "Cannot locate adjacent build directory; aborting.";
+# Locate the solver next to the run directory
+solver="$homedir/../src/lesmpi.a"
+if [ ! -x "$solver" ]; then
+  echo "Cannot execute $solver. Build it with make -C src from the repository root." >&2
   exit 1
 fi
 
@@ -41,4 +41,4 @@ imachine=0
 echo $imachine > ./mach.file
 echo $datadir >> ./mach.file
 
-mpirun -n 144 $homedir/../build/lesmpi.a $homedir/params.in > $datadir/$runout
+mpirun -n 144 "$solver" "$homedir/params.in" > "$datadir/$runout"

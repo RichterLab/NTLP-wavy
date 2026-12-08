@@ -1,18 +1,21 @@
 # NTLP-wavy
 
-To install this project on an ND CRC server, navigate to the desired location
-in a terminal and run the following commands:  
+Build from the repository root on ND CRC with GNU Make, the Intel Fortran MPI
+wrapper, and NetCDF-Fortran.
 
----
-git clone https://www.github.com/RichterLab/NTLP-wavy  
-cd NTLP-wavy/build  
-module load intel 
-module load mvapich2 #For Cheyenne: module load impi
-module load netcdf  
-make  
-cd ../  
+```sh
+module load intel
+module load mvapich2
+module load netcdf
+make -C src
+```
 
----
+The executable is `src/lesmpi.a`. The Makefile defaults to
+`mpiifort -fc=ifx` and gets NetCDF-Fortran flags from `nf-config`. If the
+cluster module sets `NETCDFBASE`, Make uses its include and library
+directories instead. Pass `FC` and `FFLAGS` to Make to use a different toolchain,
+preserving 4-byte default integers, 8-byte default reals, and byte-based
+Fortran record lengths.
 
 You can use the copyRun script to create new runs based on the files and
 parameters of an old run.  The script automatically updates path_seed in
