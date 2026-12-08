@@ -1,6 +1,6 @@
 module viz_io
   use iso_fortran_env, only: error_unit, real32
-  use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_Gatherv, MPI_REAL4, MPI_SUCCESS
+  use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_REAL4, MPI_SUCCESS
   use netcdf
   use pars, only: case, i_root, iti, iy_s, iy_e, iz_s, iz_e, l_root, myid, nnx, nny, nnz, &
                   numprocs, path_seed, pxym, viz_i, viz_j, viz_k
@@ -109,6 +109,8 @@ contains
     integer :: counts(0:numprocs-1), offsets(0:numprocs-1)
     integer :: lower(2), upper(2), extent(2), dims(2), grid_shape(3), point(3)
     integer :: nfields, send_count, total, rank, a, b, i, j, k, first, last, ierr
+    ! Use the external binding for MPI modules that omit this collective.
+    external :: MPI_Gatherv
 
     nfields = merge(nsurface, nflow, surface)
     call tile_bounds(orientation, grid_index, myid, lower, upper)
