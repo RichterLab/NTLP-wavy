@@ -1,0 +1,30 @@
+#!/bin/bash
+#$ -cwd
+#$ -M drichte2@nd.edu
+#$ -m n
+#$ -pe mpi-64 128
+#$ -q *@@richter
+#$ -N ze7_NTLP-wavy
+#$ -j y
+
+set -e
+
+homedir="$(pwd -P)"
+datadir=/groups/drichte2/drichte2/NTLP-wavy-codex/ze7
+runout=wave-ramp/ze7.out.0000000
+solver="$homedir/../../src/lesmpi.a"
+
+if [[ ! -r "$homedir/params.in" || ! -x "$solver" ]]; then
+  echo "Submit from cases/ze7 with params.in and a built src/lesmpi.a." >&2
+  exit 1
+fi
+
+module load intel
+module load netcdf/4.9.2/intel/24.2
+module load intelmpi
+export OMP_NUM_THREADS=1
+
+mkdir -p "$datadir/wave-ramp"
+cd "$datadir"
+exec mpirun -n "${NSLOTS:-128}" "$solver" "$homedir/params.in" \
+  > "$runout"

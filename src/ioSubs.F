@@ -8,7 +8,7 @@
       character(len=24) :: input_group
       namelist /step_params/ iti,itmax,itstr,it_his,it_viz,itn,
      +                 imean,ihst,iviz,itape,cfl,ifix_dt,fixed_dt
-      namelist /io_params/ case_inp,path_seed,path_res
+      namelist /io_params/ case_inp,path_seed,path_res,path_ran
       namelist /computational_params/ ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
@@ -67,6 +67,9 @@
      +   call input_error('Output or checkpoint path is too long')
       if(iti .gt. 0 .and. len_trim(path_res) .eq. 0)
      +   call input_error('A continuation requires path_res')
+      if(len_trim(path_ran) .gt. 0 .and.
+     +   (iti .ne. 0 .or. len_trim(path_res) .gt. 0))
+     +   call input_error('path_ran requires iti=0 and blank path_res')
       if(itn .lt. 0 .or. itn .gt. 999)
      +   call input_error('Checkpoint index itn must be in [0,999]')
       if(ncpu_s .lt. 1 .or. ncpu_s .gt. min(nyg1,nxg1/2+1))
@@ -150,133 +153,54 @@ c Use the original plane locations when no selections were supplied.
       path_his = path_seed
       end
 
-      subroutine get_fields
-c
-c ----------- special routine to read just 3d fields
-c             as an initial guess, easy to customize
-c             if missing data, etc..
-c
-      use pars
-      use fields
-      use fftwk
-      use con_data
-      use con_stats
-      include 'mpif.h'
-c
-      integer status(mpi_status_size), ierr
-      integer(kind=mpi_offset_kind) :: offset, disp
-      integer(kind=k8)              :: nsize, nsize2
-      real, allocatable, dimension(:,:,:) :: temp
-      character*80 path_ran
-      logical there
-c
-      allocate(temp(nvar+4,nnx,iys:iye))
-c
-c ---------- input file to read from
-c
-      path_ran = '/glade/scratch/pps/data/les/nsc_wavy/'//
-     +           'ub1/u.mp.ub1020'
-c
-c --------------------- get restart file from local directory
-c                       reuse unit number
-c
-      close(nvel)
-c
-      inquire(file=path_ran,exist=there)
-      if(there) then
-         if(l_root) write(6,6001) path_ran
-      else
-         if(l_root) write(6,6005) path_ran
-         stop
-      endif
-c
-c ---- open file
-c
-      call mpi_file_open(mpi_comm_world, path_ran,
-     +                   mpi_mode_create+mpi_mode_rdwr,
-     +                   mpi_info_null, nvel, ierr)
-c
-c ---- set file view
-c
-      disp = 0
-      call mpi_file_set_view(nvel,disp,mpi_real8,mpi_real8,
-     +                      'native',mpi_info_null,ierr)
-c
-c ------------ read 3d fields, make rhs*8
-c              grid speed is in file but don't need it for this restart
-c
-      nsize  = int(nvar+4,k8)*nnx*nny
-      nsize2 = int(nvar+4,k8)*nnx*(iys-1)
-      n_read = (nvar+4)*nnx*(iye+1-iys)
-c
-      do k=izs,ize
-         offset = int((k-1),k8)*nsize + nsize2
-         call mpi_file_read_at_all(nvel,offset,temp,n_read,
-     +                              mpi_real8,status,ierr)
-         if (ierr /= 0) goto 9992
-         u_off_set = 0.0
-         do j=iys,iye
-         do i=1,nnx
-            u(i,j,k)  = temp(1,i,j) + u_off_set
-            v(i,j,k)  = temp(2,i,j)
-            w(i,j,k)  = temp(3,i,j)
-            uf(i,j,k) = temp(4,i,j) + u_off_set
-            vf(i,j,k) = temp(5,i,j)
-            wf(i,j,k) = temp(6,i,j)
-            e(i,j,k)  = temp(nvar+3,i,j)
-         enddo
-         enddo
-         do is = 1,nscl
-            do j = iys,iye
-            do i = 1,nnx
-c              t(i,j,is,k) = temp(6+is,i,j)
-               t(i,j,is,k) = 0.0
-            enddo
-            enddo
-         enddo
-c
+      subroutine initialize_from_volume
+      use pars, only: path_ran,nnx,nnz,izs,ize,l_root
+      use fields, only: u,v,w,t,e,uf,vf,wf,p,r1,r2,r3,r4,r5,rj
+      use con_data, only: ugcont,vgcont
+      use con_stats, only: ug,vg,divz
+      implicit none
+
+      integer :: side, inner, ghost, outer
+
+      if(l_root) write(*,*) 'Reading initial fields from ',
+     +                     trim(path_ran)
+      call read_volume(path_ran,.false.)
+
+      ug(1:nnz) = ugcont
+      vg(1:nnz) = vgcont
+      divz = 0.0
+      p = 0.0
+      r1 = 0.0
+      r2 = 0.0
+      r3 = 0.0
+      r4 = 0.0
+      r5 = 0.0
+      rj = 0.0
+
+c Seed the physical boundary halos for the first derivative evaluation.
+c The RK stages apply the actual boundary conditions.
+      do side = 1,2
+         if(side .eq. 1) then
+            if(izs .ne. 1) cycle
+            inner = 1
+            ghost = 0
+            outer = -1
+         else
+            if(ize .ne. nnz) cycle
+            inner = nnz
+            ghost = nnz+1
+            outer = nnz+2
+         endif
+         u(1:nnx,:,ghost) = u(1:nnx,:,inner)
+         v(1:nnx,:,ghost) = v(1:nnx,:,inner)
+         w(1:nnx,:,ghost) = w(1:nnx,:,inner)
+         e(1:nnx,:,ghost) = e(1:nnx,:,inner)
+         uf(1:nnx,:,ghost) = uf(1:nnx,:,inner)
+         vf(1:nnx,:,ghost) = vf(1:nnx,:,inner)
+         wf(1:nnx,:,ghost) = 0.0
+         t(1:nnx,:,:,ghost) = t(1:nnx,:,:,inner)
+         t(1:nnx,:,:,outer) = t(1:nnx,:,:,inner)
       enddo
-c
-c ---- close file
-c
-      call mpi_file_close(nvel, ierr)
-c
-      deallocate(temp)
-c
-      do k=1,nnz
-         ug(k) = ugcont
-         vg(k) = vgcont
-      enddo
-c
-      do iz=izs,ize
-c
-c ---------------- initial guess for pressure
-c
-         do iy=iys,iye
-         do ix=1,nnx
-            p(ix,iy,iz) = 0.0
-         enddo
-         enddo
-      enddo
-c
-      return
-c ---------------------------- process errors
-  100 continue
-      write(6,9000) path_ran, nvel
-      call mpi_finalize(ierr)
-      stop
-c
- 9992 continue
-      write(6,6100) nvel,iz
-      call mpi_finalize(ierr)
-      stop
-c ---------------------
- 6001 format(' SR. GET_FIELDS: FILE READ FOR INITIALIZATION = ',a80)
- 6005 format(' 6005, SR. GET_FIELDS: cannot find restart file = ',a80)
- 6100 format(' SR. GET_FIELDS: file read error on unit number = ',i2,/,
-     +       '               at iz = ',i4)
- 9000 format(' 9000, SR. GET_FIELDS: cannot open file =',a80,/,
-     +       ' to unit number = ',i2)
       end
 
       subroutine set_sav(it,istart)
@@ -542,29 +466,42 @@ c -----------------------
      +       ' to unit number = ',i2)
       end
 
-      subroutine read_res
+      subroutine read_volume(volume_path,read_grid_speed)
 c
-c -------------- read restart file including constant file
-c                changed for iys:iye
+c -------------- read the 3D volume shared by both startup paths
 c
       use pars
       use fields
-      use con_data
-      use con_stats
+      implicit none
       include 'mpif.h'
 c
-      integer status(mpi_status_size), ierr
+      character(len=*), intent(in) :: volume_path
+      logical, intent(in) :: read_grid_speed
+      integer :: status(mpi_status_size), ierr, n_read, n_loaded
+      integer :: i,j,k,is
       integer(kind=mpi_offset_kind) :: offset, disp
+      integer(kind=mpi_offset_kind) :: file_bytes, expected_bytes
       integer(kind=k8)              :: nsize, nsize2
       real, allocatable, dimension(:,:,:) :: temp
       allocate(temp(nvar+4,nnx,iys:iye))
 c
 c ---- open file
 c
-      call mpi_file_open(mpi_comm_world, path_res,
+      call mpi_file_open(mpi_comm_world, volume_path,
      +                   mpi_mode_rdonly,
      +                   mpi_info_null, nvel, ierr)
       if(ierr .ne. mpi_success) go to 9992
+
+c The native volume stores nvar+4 MPI_REAL8 values at each cell.
+      call mpi_file_get_size(nvel,file_bytes,ierr)
+      if(ierr .ne. mpi_success) go to 9992
+      expected_bytes = int(nvar+4,mpi_offset_kind)*nnx*nny*nnz*8
+      if(file_bytes .ne. expected_bytes) then
+         if(l_root) write(*,*) 'Unexpected volume size for ',
+     +       trim(volume_path), ': ',file_bytes,' expected ',
+     +       expected_bytes,' bytes'
+         call mpi_abort(mpi_comm_world,1,ierr)
+      endif
 c
 c ---- set file view
 c
@@ -595,7 +532,7 @@ c
             vf(i,j,k)   = temp(5,i,j)
             wf(i,j,k)   = temp(6,i,j)
             e(i,j,k)    = temp(nvar+3,i,j)
-            gm(i,j,k,5) = temp(nvar+4,i,j)
+            if(read_grid_speed) gm(i,j,k,5) = temp(nvar+4,i,j)
          enddo
          enddo
          do is = 1,nscl
@@ -611,8 +548,23 @@ c
 c ---- close file
 c
       call mpi_file_close(nvel, ierr)
+      if(ierr .ne. mpi_success) go to 9992
 c
       deallocate(temp)
+c
+      return
+ 9992 write(*,*) 'Volume read failed on rank ',myid,': ',
+     +            trim(volume_path)
+      call mpi_abort(mpi_comm_world,1,ierr)
+      end
+
+      subroutine read_res
+      use pars
+      use con_data
+      use con_stats
+      include 'mpif.h'
+
+      call read_volume(path_res,.true.)
 c
 c ------------ every mpi process reads constant file
 c
@@ -654,21 +606,6 @@ c
       call get_dz
 c
       return
-c ------------------------  process errors from read
-c9991 continue
-c     write(6,6000) nvel,iz
-c6000 format(' SR. READ_RES: hit end of file on unit number = ',i2,/,
-c    +       '               at iz = ',i4)
-c     call mpi_finalize(ierr)
-c     stop
-c ---------------------
- 9992 continue
-      write(6,6100) nvel,iz
- 6100 format(' SR. READ_RES: error reading file on unit number = ',i2,/,
-     +       '               at iz = ',i4)
-      call mpi_finalize(ierr)
-      stop
-c ---------------------
  9993 continue
       write(6,6200) nvelc
  6200 format(' SR. READ_RES:',/,

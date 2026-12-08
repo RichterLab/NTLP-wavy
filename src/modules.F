@@ -105,7 +105,8 @@ c ----------------------------------------------------------------------
       real, allocatable :: sigma_w(:), sigma_u(:)
 c ----------------------------------------------------------------------
       integer, parameter :: path_length = 512
-      character(len=path_length) :: path_res = '', path_seed = '.'
+      character(len=path_length) :: path_res = '', path_ran = '',
+     +                             path_seed = '.'
       character(len=path_length) :: path_sav, path_his, path_prt,
      +              path_sav_v, path_sav_c, path_sav_p, path_sav_g
       character(len=3) :: case_inp = 'ze7'

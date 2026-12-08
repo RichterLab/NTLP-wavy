@@ -5,8 +5,8 @@ wrapper, and NetCDF-Fortran.
 
 ```sh
 module load intel
-module load mvapich2
-module load netcdf
+module load netcdf/4.9.2/intel/24.2
+module load intelmpi
 make -C src
 ```
 
@@ -19,37 +19,30 @@ use the headers under `MKLROOT` and link with `-qmkl`. Pass `MKL_FFLAGS` and
 Keep 4-byte default integers, 8-byte default reals, and byte-based Fortran
 record lengths when choosing compiler flags.
 
-## ze7 flat start
+## ze7 wave ramp
 
-Copy `cases/ze7/params.in` into a new run directory on scratch. From that
-directory, launch the executable with the run file as its argument. For
-example, in an allocation with Peter's 1024-rank layout:
-
-```sh
-export OMP_NUM_THREADS=1
-mpirun -n 1024 /path/to/NTLP-wavy/src/lesmpi.a params.in
-```
+On CRC, `qsub les.run` from `cases/ze7` requests 128 ranks using the module
+stack above. The supplied `params.in` reads
+`/groups/drichte2/drichte2/NTLP-wavy-codex/ze7/u.mp.ze7001` through `path_ran`.
+Use a flat ze7 volume generated on the same grid and domain. The binary
+volume supplies the flow fields only. The solver starts at time zero
+using the geometry and forcing in `params.in` and needs only the volume file.
 
 `ncpu_s` sets the number of MPI ranks per horizontal slab. The total rank
 count must be a multiple of `ncpu_s`, and the slabs must divide the vertical
 grid evenly. The mesh is built at Peter's 512 × 512 × 512 size.
-Output goes to `path_seed`, which defaults to the current run directory and
-must exist.
 
-The example starts flat and runs for 20 steps. It writes `history.nc` and
-checkpoint `u.mp.ze7001` with its `.con` companion at step 20. Extend the flat
-run for the turbulence spin-up. To check a continuation, set `iti = 20`,
-`itn = 1`, a larger `itmax`, and `path_res` to that checkpoint volume.
-Use a separate output directory to start a new NetCDF history. If continuing
-in place, the writer appends only when the existing history ends at or before
-the selected checkpoint step and uses the same grid and wave settings.
-The checkpoint carries the initialized grid and background state into the
-continuation. The run log prints the effective state after loading it.
+The launcher creates the `wave-ramp` subdirectory under `ze7`, where the
+example writes new histories, slices, and checkpoints. The Imelda-based
+spectrum grows over 200 s after a short delay. Output cadence is in steps,
+so check the elapsed simulation time to confirm that the ramp completed.
 
-For a flat-to-wavy continuation, set `iflat = 2` and `i_move_step = iti + 1`
-as an integer step number. Keep the same wave seed and wave-start step when
-resuming a wavy checkpoint. The default ramp duration is 200 s. The flat
-start is the first cluster validation case, followed by the wave ramp.
+For a flat start from prescribed profiles, clear both `path_ran` and
+`path_res`, set `iti = 0`, `iflat = 0`, and `i_move_step = -1`, and choose
+a fresh output directory. For a full checkpoint restart, clear `path_ran`,
+set `path_res` to the volume, and set `iti` and `itn` to the saved step and
+checkpoint number. The full restart also reads the `.con` companion. Keep
+the wave-start step and seed when continuing an existing wavy run.
 
 ## Visualization slices
 

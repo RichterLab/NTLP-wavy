@@ -16,6 +16,7 @@
 !/cases/ze7
 /cases/ze7/*
 !/cases/ze7/params.in
+!/cases/ze7/les.run
 
 # Local Fortran build outputs
 /src/*.o

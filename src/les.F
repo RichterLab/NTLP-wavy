@@ -149,13 +149,12 @@ c
 c
 c ---------- choose routine for getting initial guess
 c
-         if(iocean .eq. 1) then
+         if(len_trim(path_ran) .gt. 0) then
+            call initialize_from_volume
+         elseif(iocean .eq. 1) then
             call randoc
          else
-c           call random_f
-c           call get_fields
             call random
-c           call random_wt
          endif
          call get_max
       else

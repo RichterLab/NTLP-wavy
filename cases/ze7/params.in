@@ -1,25 +1,26 @@
 &step_params
   iti = 0
-  itmax = 20       ! Short first check. Extend for the flat spin-up.
+  itmax = 5000     ! New step count for the wave run.
   itstr = 1
   it_his = 1
-  itn = 0          ! Last checkpoint index. The first new file uses 001.
+  itn = 0          ! New checkpoints start at 001 in wave-ramp.
   imean = 5
   ihst = 5
-  iviz = -1        ! Set a positive step interval to write viz.nc.
+  iviz = 100       ! Save slices every 100 steps during the wave run.
   it_viz = 1       ! Earliest step eligible for slice output.
-  itape = 20       ! Write a checkpoint at the end of this check.
+  itape = 2500     ! Save two checkpoints during this wave run.
   cfl = 0.5
   ifix_dt = 0
 /
 &io_params
   case_inp = 'ze7'
-  path_seed = '.'  ! Output directory, relative to the run directory.
-  path_res = ''    ! Restart volume. Its companion file ends in .con.
+  path_seed = '/groups/drichte2/drichte2/NTLP-wavy-codex/ze7/wave-ramp'
+  path_res = ''    ! Full restart disabled.
+  path_ran = '/groups/drichte2/drichte2/NTLP-wavy-codex/ze7/u.mp.ze7001'
 /
 &computational_params
   ncpu_s = 64      ! MPI ranks per horizontal slab. Peter used 1024 ranks.
-  iflat = 0
+  iflat = 2
   ifree = 2
   iz_space = 5
   ibuoy = 1
@@ -49,10 +50,10 @@
   coriolis = 1.0e-4                     ! 1/s
   heat_flux = 0.01                      ! K m/s
   spinup_heat_flux = 0.2                ! K m/s
-  spinup_heat_steps = 10000
+  spinup_heat_steps = 0                 ! Use heat_flux from the first step.
 /
 &wave_params
-  i_move_step = -1         ! Keep the mesh stationary.
+  i_move_step = 1          ! Start the wave ramp on the first step.
   i_spec = 2               ! Imelda-based Donelan spectrum.
   i_dir = 1
   wave_seed = 1
