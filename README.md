@@ -51,5 +51,24 @@ as an integer step number. Keep the same wave seed and wave-start step when
 resuming a wavy checkpoint. The default ramp duration is 200 s. The flat
 start is the first cluster validation case, followed by the wave ramp.
 
+## Visualization slices
+
+Set `iviz` in `&step_params` to a positive interval, for example `iviz = 25`.
+The solver writes `viz.nc` in `path_seed` on multiples of that interval at
+or after `it_viz`. Use `viz_i`, `viz_j`, and `viz_k` in
+`&computational_params` to select one-based YZ, XZ, and XY indices. The
+example selects two near-surface XY levels and one vertical cut in each
+direction. Omit an orientation or set its list to zero to skip it when
+another orientation is selected. If all three lists are omitted, the solver
+uses Peter's original slice locations.
+
+For contours, pair `u_xz` or `theta_xz` with `x` and `z_phys_xz`, for example.
+The file contains the computational levels `zeta`, the selected indices and
+coordinates, and the physical heights on each output step. XY slices follow
+the moving grid at fixed `zeta`. `surface_height` gives the waterline, and
+`z_face_*` gives the upper-face heights used for grid speed and vertical
+flux velocity. A restart can append to an existing `viz.nc` when the grid and
+slice selections match and the file ends at or before the checkpoint step.
+
 `ExRun_Mono`, `ExRun_Real`, and `copyRun` describe the earlier spray solver's
 run setup. Use the `ze7` namelist for this fluid-only branch.

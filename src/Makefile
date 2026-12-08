@@ -15,7 +15,7 @@ endif
 MKL_FFLAGS ?= $(if $(MKLROOT),-I$(MKLROOT)/include/fftw)
 MKL_LIBS ?= -qmkl
 
-OBJECTS = fft.o modules.o netcdf_io.o subroutines.o waveSubs.o \
+OBJECTS = fft.o modules.o netcdf_io.o viz_io.o subroutines.o waveSubs.o \
           boundarySubs.o ioSubs.o les.o
 
 lesmpi.a: $(OBJECTS)
@@ -34,8 +34,8 @@ modules.o: modules.F
 	$(FC) $(FFLAGS) $(NETCDF_FFLAGS) -c $<
 
 # modules.F supplies the shared Fortran modules used by the solver.
-netcdf_io.o subroutines.o waveSubs.o boundarySubs.o ioSubs.o les.o: modules.o
-les.o: netcdf_io.o
+netcdf_io.o viz_io.o subroutines.o waveSubs.o boundarySubs.o ioSubs.o les.o: modules.o
+les.o: netcdf_io.o viz_io.o
 
 .PHONY: clean
 clean:

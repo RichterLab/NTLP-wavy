@@ -32,6 +32,8 @@ c
          integer, parameter :: nscl = 1, nvar = (4+nscl)
          integer, parameter :: nxg1  = 512, nyg1  = 512, nzg1  = 512
          integer, parameter :: maxnx = 512, maxny = 512, maxnz = 512
+      integer :: viz_i(maxnx) = 0, viz_j(maxny) = 0,
+     +           viz_k(maxnz) = 0
 c
 c ------------ leave following definitions as is
 c
@@ -48,14 +50,11 @@ c ----------------------------------------------------------------------
 c ----------------------------------------------------------------------
       character case*3
 c ----------------------------------------------------------------------
-      integer  ::   nvel, npre, nprt, nvelc,
-     +              nviz_z, nviz_y,
-     +              nviz_x, nviz_s, ngrd, nbndy,
-     +              kfile, jfile, ibcl, ibcu,
-     +              igrdr, it_viz_nxt
+      integer  ::   nvel, npre, nprt, nvelc, ngrd,
+     +              kfile, jfile, ibcl, ibcu, igrdr
       integer ::    itn = 0
       logical ::    mnout, micut, mtape, mhis, msave,
-     +              l_root, l_debug, msave_v, mviz
+     +              l_root, l_debug, msave_v
 c ----------------------------------------------------------------------
       real    ::    windm,u1xy,v1xy,t1xy(nscl),
      +              t10xy(nscl),au13m,au23m,aut3m(nscl),tsfcm(nscl),
@@ -108,9 +107,7 @@ c ----------------------------------------------------------------------
       integer, parameter :: path_length = 512
       character(len=path_length) :: path_res = '', path_seed = '.'
       character(len=path_length) :: path_sav, path_his, path_prt,
-     +              path_sav_v, path_sav_c, path_sav_p, path_sav_g,
-     +              path_bndy, path_viz_xy, path_viz_xz, path_viz_yz,
-     +              path_stuf
+     +              path_sav_v, path_sav_c, path_sav_p, path_sav_g
       character(len=3) :: case_inp = 'ze7'
 c ----------------------------------------------------------------------
       integer ::    myid, numprocs, i_root,

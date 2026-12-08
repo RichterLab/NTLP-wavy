@@ -5,6 +5,7 @@ c
       use con_data
       use con_stats
       use netcdf_io, only: history_open, history_write, history_close
+      use viz_io, only: viz_write, viz_close
       include 'mpif.h'
 c
 c ------------- definition of internal flags
@@ -68,12 +69,12 @@ c
 c       ihst    = nn; frequency at which global variables are output in history file
 c               < 0 ; no history files
 c
-c       iviz    = nn; frequency at which global variables are output in viz files
+c       iviz    = nn; frequency at which slices are written to viz.nc
 c               < 0 ; no viz files
 c
 c       it_his  = time step where history files start, incremented by itape
 c
-c       it_viz  = time step where viz files start, incremented by itape
+c       it_viz  = first eligible step for writing slices
 c
 c       ismlt   = 1 ; use businger formulas in MO
 c                 0 ; use large and everyone elses formulas in MO
@@ -241,10 +242,6 @@ c       call xy_stats
 c       call tke_budget
 c       call pbltop(itop)
 c     endif
-c     if(msave_v .and. istage .eq. 1) then
-c        call save_bndy(it)
-c        call save_viz(it)
-c     endif
 c
 c --------- get rhs/J for all equations
 c
@@ -294,10 +291,7 @@ c
          call save_p
       endif
 c
-      if(msave_v .and. istage .eq. 3) then
-         call save_bndy(it)
-         call save_viz(it)
-      endif
+      if(msave_v .and. istage .eq. 3) call viz_write(it)
 c
       if(mnout .and. istage .eq. 3)  then
           if(l_debug) then
@@ -325,6 +319,7 @@ c
 c
 99000 continue
       if(l_root .and. ihst .gt. 0) call history_close
+      if(l_root) call viz_close
       te_mpi = mpi_wtime()
       write(6,9997) (te_mpi - ts_mpi)
  9997 format(' Job Execution Time = ',e15.6)

@@ -6,7 +6,8 @@
   itn = 0          ! Last checkpoint index. The first new file uses 001.
   imean = 5
   ihst = 5
-  iviz = -1
+  iviz = -1        ! Set a positive step interval to write viz.nc.
+  it_viz = 1       ! Earliest step eligible for slice output.
   itape = 20       ! Write a checkpoint at the end of this check.
   cfl = 0.5
   ifix_dt = 0
@@ -28,6 +29,9 @@
   no_pgrad = 1
   i_fft = 1
   i_sponge = 1
+  viz_i = 256      ! YZ cuts at these x indices (1-based).
+  viz_j = 256      ! XZ cuts at these y indices.
+  viz_k = 1, 6     ! XY cuts on these wave-following levels.
 /
 &physical_params
   domain_x = 3000.0                     ! m

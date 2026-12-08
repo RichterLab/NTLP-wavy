@@ -12,7 +12,7 @@
       namelist /computational_params/ ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
-     +                 k_stab,no_pgrad,i_fft,i_sponge
+     +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
       namelist /physical_params/ domain_x,domain_y,domain_z,
      +                 first_face_height,initial_boundary_layer_height,
      +                 roughness,gravity,reference_temperature,
@@ -94,6 +94,19 @@
      +   call input_error('Invalid wave_cutoff_divisor')
       if(wave_ramp_delay .lt. 0.0 .or. wave_ramp_duration .le. 0.0)
      +   call input_error('Invalid wave ramp delay or duration')
+      if(any(viz_i .lt. 0 .or. viz_i .gt. nxg1) .or.
+     +   any(viz_j .lt. 0 .or. viz_j .gt. nyg1) .or.
+     +   any(viz_k .lt. 0 .or. viz_k .gt. nzg1))
+     +   call input_error('Visualization indices are outside the grid')
+
+c Use the original plane locations when no selections were supplied.
+      if(all(viz_i .eq. 0) .and. all(viz_j .eq. 0) .and.
+     +   all(viz_k .eq. 0)) then
+         viz_i(1:3) = [nxg1/4,nxg1/2,nxg1]
+         viz_j(1:4) = [1,nyg1/4,nyg1/2,3*nyg1/4]
+         viz_k(1:7) = [1,6,10,20,85,180,340]
+         where(viz_k .gt. nzg1) viz_k = 0
+      endif
 
       if(l_root) then
          write(*,*) 'Run parameters read from ',trim(input_path)
@@ -315,7 +328,6 @@ c     dt1   = dt_new
       mnout = (mod(it,imean).eq.0).or. (it.eq.1)
       mtape = (mod(it,itape).eq.0)
       micut = (mod(it,itcut).eq.0)
-      mviz  = .false.
 c
 c ---------- decide frequency history fields are saved
 c
@@ -330,8 +342,7 @@ c
       if(iviz .le. 0) then
          msave_v = .false.
       else
-         mviz = (mod(it,iviz).eq.0)
-         msave_v = (mviz .and. it .ge. it_viz)
+         msave_v = (mod(it,iviz).eq.0 .and. it .ge. it_viz)
       endif
 c
 c ---------- decide whether velocity fields are saved
@@ -341,17 +352,6 @@ c
          itn=itn+1
          msave = .true.
          call get_output_filenames
-      endif
-c
-c --------- decide whether viz files are to be saved
-c
-      if((iviz .gt. 0) .and. (it .ge. it_viz_nxt)) then
-c     if(l_root) then
-c       write(6,4501) iviz, it_viz_nxt
-c4501   format(' 4501: iviz = ',i5,' it_viz_nxt = ',i5)
-c     endif
-         call viz_output_filename(it)
-         it_viz_nxt = it_viz_nxt + itape
       endif
 c
 c ---------- if first time thru and moving mesh
@@ -683,460 +683,6 @@ c ---------------------
      +       ' case = ',a3,' zo = ',e15.6)
       end
 
-      subroutine save_viz(it)
-c
-c --------------- save multiple (x-y), (x-z), (y-z), planes of data .
-c                 modify recl in all open statements for more or less
-c                 variables.
-c                 Constant - x, implies yz planes
-c                 Constant - y, implies xz planes
-c                 Constant - z, implies xy planes
-c
-c ------------- routine uses send/recv to get information in y-z planes
-c
-      use pars
-      use fields
-      use con_data
-      use con_stats
-      use fftwk
-      include 'mpif.h'
-c
-c ------ for xz and yz planes output z grid also
-c
-      parameter(nvar_o = 7, nvar_o1 = nvar_o + 1)
-c
-      integer ix_pick(maxnx),  iy_pick(maxny),  iz_pick(maxnz),
-     +        ix_order(maxnx), iy_order(maxny), iz_order(maxnz)
-c
-      integer istatus(mpi_status_size), ierr
-      integer(kind=mpi_offset_kind) :: offset, disp
-      integer(kind=k8)              :: nsize, nsize2
-c
-      real(kind=4), dimension(nvar_o1,nny,izs:ize) :: temp_x
-      real(kind=4), dimension(nvar_o1,nnx,izs:ize) :: temp_y
-      real(kind=4), dimension(nvar_o,nnx,iys:iye)  :: temp_z
-      real, dimension(nvar_o1,iys:iye,izs:ize)     :: buf_send
-      real(kind=8), dimension(nnx,0:nnz)           :: z_xz
-      real(kind=8), dimension(nny,0:nnz)           :: z_yz
-c
-c ------------- don't touch
-c
-      data iviz_x,  iviz_y,  iviz_z  /0, 0, 0/
-      data ionce_x, ionce_y, ionce_z, istuff /0, 0, 0, 0/
-      data ix_pick, iy_pick, iz_pick /maxnx*0, maxny*0, maxnz*0/
-      data ix_order, iy_order, iz_order /maxnx*0, maxny*0, maxnz*0/
-      save iviz_x,  iviz_y,  iviz_z,
-     +     ix_pick, iy_pick, iz_pick,
-     +     ix_order, iy_order, iz_order,
-     +     ionce_x, ionce_y, ionce_z, istuff,
-     +     npln_x, npln_y, npln_z
-c
-c ----------- turn on z levels to save. Customize for your own use.
-c             Set iz_pick(iz) = iz, ix_pick(ix) = ix, iy_pick(iy) = iy
-c             Data is round-robin alternated in the data file for more than
-c             1 plane for any particular view.
-c
-c     iz_pick(3)   = 3
-      iz_pick(1)   = 1
-      iz_pick(6)   = 6
-      iz_pick(10)  = 10
-      iz_pick(20)  = 20
-      iz_pick(85)  = 85
-      iz_pick(180) = 180
-      iz_pick(340) = 340
-c
-c -------------- pick an x-z plane of data (can add more)
-c
-      iy_pick(1)         = 1
-      iy_pick(nny/4)     = nny/4
-      iy_pick(nny/2)     = nny/2
-      iy_pick((3*nny)/4) = (3*nny)/4
-c
-c -------------- pick a y-z plane of data (can add more)
-c
-      ix_pick(nnx/4) = nnx/4
-      ix_pick(nnx/2) = nnx/2
-      ix_pick(nnx)   = nnx
-c
-c ------ find total number of z's turned on and open file once
-c
-      if(ionce_z .eq. 0) then
-         npln_z = 0
-         do k=1,nnz
-            if(iz_pick(k) .eq. k) then
-               npln_z = npln_z + 1
-               iz_order(k) = npln_z
-            endif
-         enddo
-         ionce_z = 1
-         iviz_z =  -npln_z
-         if(npln_z .ne. 0) then
-            call mpi_file_open(mpi_comm_world, path_viz_xy,
-     +                         mpi_mode_create+mpi_mode_rdwr,
-     +                         mpi_info_null, nviz_z, ierr)
-            disp = 0
-            call mpi_file_set_view(nviz_z,disp,mpi_real4,mpi_real4,
-     +                            'native',mpi_info_null,ierr)
-         endif
-      endif
-c
-c ------ find total number of y's turned on and open file once
-c
-      if (ionce_y .eq. 0) then
-         npln_y = 0
-         do j=1,nny
-            if(iy_pick(j) .eq. j) then
-               npln_y = npln_y + 1
-               iy_order(j) = npln_y
-            endif
-         enddo
-         ionce_y = 1
-         iviz_y  = -npln_y
-         if(npln_y .ne. 0) then
-            call mpi_file_open(mpi_comm_world, path_viz_xz,
-     +                         mpi_mode_create+mpi_mode_rdwr,
-     +                         mpi_info_null, nviz_y, ierr)
-            disp = 0
-            call mpi_file_set_view(nviz_y,disp,mpi_real4,mpi_real4,
-     +                            'native',mpi_info_null,ierr)
-         endif
-      endif
-c
-c ------ find total number of x's turned on and open file once
-c
-      if(ionce_x .eq. 0) then
-         npln_x = 0
-         do i=1,nnx
-            if(ix_pick(i) .eq. i) then
-               npln_x = npln_x + 1
-               ix_order(i) = npln_x
-            endif
-         enddo
-         ionce_x = 1
-         iviz_x  = -npln_x
-         if(npln_x .ne. 0) then
-            call mpi_file_open(mpi_comm_world, path_viz_yz,
-     +                         mpi_mode_create+mpi_mode_rdwr,
-     +                         mpi_info_null, nviz_x, ierr)
-            disp = 0
-            call mpi_file_set_view(nviz_x,disp,mpi_real4,mpi_real4,
-     +                            'native',mpi_info_null,ierr)
-         endif
-      endif
-c
-      if(istuff .eq. 0 .and. l_root) then
-         open(nviz_s,file=path_stuf)
-         istuff = 1
-      endif
-c
-c --------- write data, subtract t_ref to increase
-c           resolution on 32 bit machines
-c
-c ---------- xy planes of data
-c
-      iviz_z  = iviz_z + npln_z
-      nsize   = int(nvar_o,k8)*nnx*nny
-      nsize2  = int(nvar_o,k8)*nnx*(iys-1)
-      n_write = nvar_o*nnx*(iye+1-iys)
-      do k=izs,ize
-         if(iz_pick(k) .eq. k) then
-            km1 = k - 1
-            do j=iys,iye
-            do i=1,nnx
-               temp_z(1,i,j) = u(i,j,k)
-               temp_z(2,i,j) = v(i,j,k)
-               temp_z(3,i,j) = w(i,j,k)
-               temp_z(4,i,j) = (t(i,j,1,k) - t_ref)
-c
-c ---------- get the pressure field assumes flux form for advection
-c
-               temp_z(5,i,j) = p(i,j,k) - c23*e(i,j,k) - pxym(k)
-c
-c ---------- get the flux velocity minus the grid speed
-c
-               temp_z(6,i,j) = gm(i,j,k,5)
-c
-               temp_z(7,i,j) = wf(i,j,k)
-            enddo
-            enddo
-            offset = int((iviz_z + iz_order(k) - 1),k8)*nsize + nsize2
-            call mpi_file_write_at(nviz_z,offset,temp_z,n_write,
-     +                             mpi_real4,istatus,ierr)
-            if (ierr .ne. 0) go to 9991
-         endif
-      enddo
-c
-c ---------- xz planes of data
-c
-      iviz_y = iviz_y + npln_y
-      nsize  = int(nvar_o1,k8)*nnx*nnz
-      nsize2 = int(nvar_o1,k8)*nnx*(izs-1)
-      nwrite = (nvar_o1)*nnx*(ize+1-izs)
-      do j=iys,iye
-         if(iy_pick(j) .eq. j) then
-            do k=izs,ize
-            km1 = k - 1
-            do i=1,nnx
-               temp_y(1,i,k) = u(i,j,k)
-               temp_y(2,i,k) = v(i,j,k)
-               temp_y(3,i,k) = w(i,j,k)
-               temp_y(4,i,k) = (t(i,j,1,k) - t_ref)
-c
-c ---------- get the pressure field
-c
-               temp_y(5,i,k) =  p(i,j,k) - pxym(k) - c23*e(i,j,k)
-c
-c ---------- get the flux velocity minus the grid speed
-c
-c              temp_y(6,i,k) = wf(i,j,k)
-c
-               temp_y(6,i,k) = gm(i,j,k,5)
-c
-               temp_y(7,i,k) = wf(i,j,k)
-c
-c ---------- the shape of the gridlines
-c
-               temp_y(8,i,k) =  0.5*(zgrid_w(i,j,km1,1) +
-     +                               zgrid_w(i,j,k,1))
-            enddo
-            enddo
-            offset = int((iviz_y + iy_order(j) - 1),k8)*nsize + nsize2
-            call mpi_file_write_at(nviz_y,offset,temp_y,nwrite,
-     +                                mpi_real4,istatus,ierr)
-            if (ierr .ne. 0) goto 9992
-         endif
-      enddo
-c
-c ---------- yz planes that cut across all processors
-c            just have root node on that slab write data
-c
-      iviz_x  = iviz_x + npln_x
-      n_write = nvar_o1*nny*(ize+1-izs)
-      nsize   = int(nvar_o1,k8)*nny*nnz
-      nsize2  = int(nvar_o1,k8)*nny*(izs-1)
-      n_send  = nvar_o1*(ize+1-izs)*(iye+1-iys)
-      do i=1,nnx
-         if(ix_pick(i) .eq. i) then
-c
-c ----------- build send buffer
-c
-            do k=izs,ize
-            km1 = k - 1
-            do j=iys,iye
-               buf_send(1,j,k) = u(i,j,k)
-               buf_send(2,j,k) = v(i,j,k)
-               buf_send(3,j,k) = w(i,j,k)
-               buf_send(4,j,k) = (t(i,j,1,k) - t_ref)
-c
-c ---------- get the pressure field
-c
-               buf_send(5,j,k) = p(i,j,k) - pxym(k) - c23*e(i,j,k)
-c
-c ---------- get the flux velocity minus the grid speed
-c
-c              buf_send(6,j,k) = wf(i,j,k)
-c
-               buf_send(6,j,k) = gm(i,j,k,5)
-c
-               buf_send(7,j,k) = wf(i,j,k)
-c
-c ---------- shape of the gridlines
-c
-               buf_send(8,j,k) = 0.5*(zgrid_w(i,j,km1,1) +
-     +                                zgrid_w(i,j,k,1))
-            enddo
-            enddo
-            if(myid .ne. iss) then
-              call mpi_send(buf_send(1,iys,izs),n_send,
-     +                      mpi_real8,iss,1,
-     +                      mpi_comm_world,ierr)
-            else
-              do k=izs,ize
-              do j=iys,iye
-              do ii=1,nvar_o1
-                 temp_x(ii,j,k) = buf_send(ii,j,k)
-              enddo
-              enddo
-              enddo
-              do l=iss+1,ise
-                 call recv_yz_var(temp_x,nvar_o1,nny,
-     +                            iy_s(l),iy_e(l),izs,ize,l)
-              enddo
-              offset = int((iviz_x + ix_order(i) - 1),k8)*nsize + nsize2
-              call mpi_file_write_at(nviz_x,offset,temp_x,n_write,
-     +                          mpi_real4,istatus,ierr)
-              if (ierr .ne. 0) goto 9993
-            endif
-         endif
-      enddo
-c
-c ------------- ascii file with facts in it that goes
-c               with visualization
-c
-      if(l_root) then
-         write(nviz_s,5000) time, amonin, zi, utau
- 5000    format(4e20.8)
-      endif
-c
-c ---- last time step or hit mtape close the files
-c
-      if (it .eq. itmax .or. mtape) then
-         if(npln_z .ne. 0) then
-            call mpi_file_close(nviz_z, ierr)
-            ionce_z = 0
-         endif
-         if(npln_y .ne. 0) then
-            call mpi_file_close(nviz_y, ierr)
-            ionce_y = 0
-         endif
-         if(npln_x .ne. 0) then
-            call mpi_file_close(nviz_x, ierr)
-            ionce_x = 0
-         endif
-         if(l_root) then
-            close(nviz_s)
-            istuff = 0
-         endif
-      endif
-c
-      return
-c --------------------------  errors in writing viz file
- 9991 continue
-      write(6,6000) nviz_z, iz
- 6000 format(' SR. SAVE_VIS:',/,
-     +       '    trouble cannot write xy viz file on unit = ',i2,/,
-     +       '             at iz = ',i4)
-      call mpi_finalize(ierr)
-      stop
-c --------------------------  errors in writing viz file
- 9992 continue
-      write(6,6100) nviz_y, iz, iviz_y
- 6100 format(' SR. SAVE_VIS:',/,
-     +       '    trouble cannot write xz viz file on unit = ',i2,/,
-     +       '             at iz = ',i4,/,
-     +       '            iviz_y = ',i8)
-c --------------------------  errors in writing viz file
- 9993 continue
-      write(6,6200) nviz_x, iz, iviz_x
- 6200 format(' SR. SAVE_VIS:',/,
-     +       '    trouble cannot write yz viz file on unit = ',i2,/,
-     +       '             at iz = ',i4,/,
-     +       '            iviz_x = ',i8)
-      call mpi_finalize(ierr)
-      stop
-      end
-
-      subroutine save_bndy(it)
-c
-c --------------- save boundary shape and boundary speed
-c                 as function of time
-c                 at same time step as viz files
-c
-      use pars
-      use fields
-      use con_data
-      use con_stats
-      use fftwk
-      include 'mpif.h'
-c
-      parameter(nvar_o = 7)
-c
-      integer istatus(mpi_status_size), ierr
-      integer(kind=mpi_offset_kind) :: offset, disp
-      integer(kind=k8)              :: nsize, nsize2
-c
-      real(kind=4), dimension(7,nnx,iys:iye) :: temp_z
-c
-c ------------- don't touch
-c
-      data ionce_z, iviz_z /0, 0/
-      save ionce_z, iviz_z
-c
-c ------ open file once
-c
-c     write(nprt,4341) nbndy, path_bndy
- 4341 format(' 4341 nbndy = ',i5,' path_bndy = ',a80)
-c
-      if(ionce_z .eq. 0) then
-        ionce_z = 1
-        call mpi_file_open(mpi_comm_world, path_bndy,
-     +                     mpi_mode_create+mpi_mode_rdwr,
-     +                     mpi_info_null, nbndy, ierr)
-        disp = 0
-        call mpi_file_set_view(nbndy,disp,mpi_real4,mpi_real4,
-     +                        'native',mpi_info_null,ierr)
-      endif
-c
-c ---------- xy plane of data
-c
-      iviz_z  = iviz_z + 1
-      nsize   = int(nvar_o,k8)*nnx*nny
-      nsize2  = int(nvar_o,k8)*nnx*(iys-1)
-      n_write = nvar_o*nnx*(iye+1-iys)
-c
-      if(iss .ne. 0) go to 999
-c
-      k = 0
-c
-      do j=iys,iye
-      do i=1,nnx
-         temp_z(1,i,j) = bndy_t(i,j,1)
-         temp_z(2,i,j) = hdot_t(i,j,1)
-         temp_z(3,i,j) = u_orbit(i,j)
-         temp_z(4,i,j) = v_orbit(i,j)
-         temp_z(5,i,j) = w_orbit(i,j)
-         temp_z(6,i,j) = -p(i,j,k+1)*gm(i,j,k+1,2)*gm(i,j,k+1,1)
-         temp_z(7,i,j) = -p(i,j,k+1)*gm(i,j,k+1,3)*gm(i,j,k+1,1)
-      enddo
-      enddo
-      offset = int((iviz_z - 1),k8)*nsize + nsize2
-      call mpi_file_write_at(nbndy,offset,temp_z,n_write,
-     +                       mpi_real4,istatus,ierr)
-      if (ierr .ne. 0) go to 9991
-c
-  999 continue
-c
-c ---- last time step or hit mtape close the files
-c
-      if(it .eq. itmax .or. mtape) then
-         call mpi_file_close(nbndy, ierr)
-         ionce_z = 0
-         iviz_z  = 0
-      endif
-c
-c
-      return
-c --------------------------  errors in writing bndy file
- 9991 continue
-      write(6,6000) nbndy
- 6000 format(' SR. SAVE_BNDY:',/,
-     +       '    trouble cannot write boundary file on unit = ',i2)
-      call mpi_finalize(ierr)
-      stop
-      end
-
-      subroutine recv_yz_var(temp_x,nvar,nny,iys,iye,izs,ize,ir)
-c
-      include 'mpif.h'
-      integer istatus(mpi_status_size)
-c
-      real buf(nvar,iys:iye,izs:ize)
-      real(kind=4), dimension(nvar,nny,izs:ize) :: temp_x
-c
-      num = nvar*(ize+1-izs)*(iye+1-iys)
-      call mpi_recv(buf(1,iys,izs),num,mpi_real8,ir,1,
-     +             mpi_comm_world,istatus,ierr)
-      do k=izs,ize
-      do j=iys,iye
-      do ii=1,nvar
-         temp_x(ii,j,k) = buf(ii,j,k)
-      enddo
-      enddo
-      enddo
-c
-      return
-      end
-
       subroutine save_v(it)
 c
 c --------------- save 3d fields
@@ -1362,11 +908,6 @@ c
       nvel   = 20
       npre   = 30
       nvelc  = 50
-      nviz_z = 80
-      nviz_y = 82
-      nviz_x = 84
-      nviz_s = 90
-      nbndy  = 91
       ngrd   = 25
 c
 c ------------- unit number for standard print out
@@ -1405,51 +946,6 @@ c
       path_sav_c = trim(path_sav)//'/u'//
      +                 cgrid(1:4)//case(1:3)//num(1:3)//'.con'
 c     path_sav_g = trim(path_sav)//'/'//case(1:3)//'.grid'
-c
-      return
-      end
-
-      subroutine viz_output_filename(istep)
-c
-c ------------------- set visualization files,
-c                     leaves files in scratch directory
-c
-      use pars
-      include 'mpif.h'
-      character iblks*16
-c
-c --------------- build character strings for file names
-c                 with time step
-c
-      call blnk(iblks)
-      iblks(1:1) = '.'
-      write(iblks(2:7),'(i6.6)') istep
-      iblks(8:8) = '_'
-      write(iblks(9:14),'(i6.6)') (istep + itape)
-c
-      path_viz_xy = trim(path_seed)
-     +         //'/viz.'//case(1:3)//iblks(1:14)//'.xy.data'
-c
-      path_viz_xz = trim(path_seed)
-     +         //'/viz.'//case(1:3)//iblks(1:14)//'.xz.data'
-c
-      path_viz_yz = trim(path_seed)
-     +         //'/viz.'//case(1:3)//iblks(1:14)//'.yz.data'
-c
-      path_stuf = trim(path_seed)
-     +         //'/stuff.'//case(1:3)//iblks(1:14)//'.data'
-c
-      path_bndy = trim(path_seed)
-     +         //'/bndy.'//case(1:3)//iblks(1:14)//'.data'
-c
-c     if(l_root) then
-c        write(6,8001) path_viz_xy
-c8001    format(' 8001: viz file = ',a80)
-c        write(6,8001) path_viz_xz
-c        write(6,8001) path_viz_yz
-c        write(6,8001) path_stuf
-c        write(6,8001) path_seed
-c     endif
 c
       return
       end

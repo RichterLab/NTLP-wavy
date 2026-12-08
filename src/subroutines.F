@@ -260,10 +260,6 @@ c
          call plans
       endif
 c
-c ----------- start step for history and viz files
-c
-      it_viz_nxt = it_viz
-c
 c ---------------- set min value of e
 c
       if(iocean .eq. 1) then
