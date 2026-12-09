@@ -1,5 +1,6 @@
       program les_mpi_2d
 c
+      use iso_fortran_env, only: output_unit
       use pars
       use fields
       use con_data
@@ -180,6 +181,11 @@ c
       call get_dt(it)
  9000 continue
       call set_sav(it,iti)
+      if(l_root) then
+         write(output_unit,'(a,i0,a,es12.5,a,f14.6,a)')
+     +      'it=',it,' dt=',dt,' s time=',time,' s'
+         flush(output_unit)
+      endif
 c
 c --------- specially designed surface cooling routine
 c           for gabls run
