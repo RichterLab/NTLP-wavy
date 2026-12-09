@@ -1675,7 +1675,7 @@ c --------- trouble in sl routine
 c
  9999 continue
 c
-      write(nprt,9000)
+      write(6,9000)
  9000 format(' Trouble in SR. sufto')
       call mpi_finalize(ierr)
       stop

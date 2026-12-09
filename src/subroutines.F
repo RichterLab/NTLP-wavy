@@ -372,7 +372,7 @@ c
          do i=1,ip_ramp
             accel(i) = float(i-1)*d_accel + accel_min
          enddo
-         write(nprt,1017) (i,accel(i),i=1,ip_accel)
+         if(l_debug) write(nprt,1017) (i,accel(i),i=1,ip_accel)
  1017    format(' 1017: acceleration parameters',/,
      +          ' i ',5x,' accel',/,(i5,e15.6))
       endif
@@ -4439,7 +4439,7 @@ c
         enddo
         call mpi_sum_z(div_c(1),i_root,myid,nnz,1)
 c
-      write(nprt,9010) (k, div_c(k),k=izs,ize)
+      if(l_debug) write(nprt,9010) (k, div_c(k),k=izs,ize)
  9010 format(' 9010: debug chk div',/,
      +       ' k ',5x,' div ',/,(i5,e20.10))
 c
@@ -5607,7 +5607,7 @@ c
       vkin   = 1./vk
       ttmean = 0.
       zody   = alog(abs(z1/zo))
-      write(nprt, 9901) z1,zo,zody
+      if(l_debug) write(nprt,9901) z1,zo,zody
  9901 format(' 9901 z1 = ',e15.6,' zo = ',e15.6,/,
      +       ' zody = ',e15.6)
       zodyin = 1./zody
@@ -5857,7 +5857,7 @@ c
          if(i_move_step .gt. 0 .and. iti .ge. i_move_step)
      +      t_bndy = amax1(0.,time - t_zero)
 c
-         write(nprt,2001) t_bndy, time, t_zero
+         if(l_debug) write(nprt,2001) t_bndy, time, t_zero
  2001    format(' 2001: mesh ',/,
      +          ' t_bndy = ',e15.6,' time = ',e15.6,
      +          ' t_zero = ',e15.6)
@@ -6002,7 +6002,7 @@ c
            enddo
         enddo
 c
-        if(ize .eq. nnz) then
+        if(l_debug .and. ize .eq. nnz) then
          k = ize + 1
          j = (iys + iye )/2
          write(nprt,3131) (i,zgrid_u(i,j,k),gm(i,j,k,4),
@@ -7038,10 +7038,10 @@ c
 c
       call mpi_sum_z(divz(1),i_root,myid,nnz,1)
 c
-      write(nprt,6000)
+      if(l_debug) write(nprt,6000)
  6000 format(' check of divergence for initial state',/,
      +         ' iz ',5x,' divergence')
-      write(nprt,6100) (iz,divz(iz),iz=izs,ize)
+      if(l_debug) write(nprt,6100) (iz,divz(iz),iz=izs,ize)
  6100 format(i5,e15.6)
 c
 c ------------ fix for baroclinic and subsidence effects !!
@@ -7251,10 +7251,10 @@ c
 c
       call mpi_sum_z(divz(1),i_root,myid,nnz,1)
 c
-      write(nprt,6000)
+      if(l_debug) write(nprt,6000)
  6000 format(' check of divergence for initial state',/,
      +         ' iz ',5x,' divergence')
-      write(nprt,6100) (iz,divz(iz),iz=izs,ize)
+      if(l_debug) write(nprt,6100) (iz,divz(iz),iz=izs,ize)
  6100 format(i5,e15.6)
 c
       return
@@ -7520,10 +7520,10 @@ c
 c
       call mpi_sum_z(divz(1),i_root,myid,nnz,1)
 c
-      write(nprt,6000)
+      if(l_debug) write(nprt,6000)
  6000 format(' check of divergence for initial state',/,
      +         ' iz ',5x,' divergence')
-      write(nprt,6100) (iz,divz(iz),iz=izs,ize)
+      if(l_debug) write(nprt,6100) (iz,divz(iz),iz=izs,ize)
  6100 format(i5,e15.6)
 c
 c ------------ fix for baroclinic and subsidence effects !!
@@ -7679,10 +7679,10 @@ c
 c
       call mpi_sum_z(divz(1),i_root,myid,nnz,1)
 c
-      write(nprt,6000)
+      if(l_debug) write(nprt,6000)
  6000 format(' check of divergence for initial state',/,
      +         ' iz ',5x,' divergence')
-      write(nprt,6100) (iz,divz(iz),iz=izs,ize)
+      if(l_debug) write(nprt,6100) (iz,divz(iz),iz=izs,ize)
  6100 format(i5,e15.6)
 c
       do iz=izs,ize
@@ -8636,7 +8636,7 @@ c
       endif
       if(l_root) write(6, 1100) ncpu_s, ncpu_z, numprocs,
      +                          maxp
-      write(nprt,1100) ncpu_s, ncpu_z, numprocs, maxp
+      if(l_debug) write(nprt,1100) ncpu_s, ncpu_z, numprocs, maxp
  1100 format(' Number of x-y slab cpus = ',i5,/,
      +       ' Number of z-level cpus  = ',i5,/,
      +       ' Total number of cpus    = ',i5,/,
@@ -8669,7 +8669,7 @@ c
       ivis = ivis0
       fnxy  = 1.0/float(nnx*nny)
 c
-      write(nprt,7001) nnx,nny,nnz
+      if(l_debug) write(nprt,7001) nnx,nny,nnz
  7001 format(' 7001 gridd nnx = ',i4,' nny = ',i4,' nnz = ',i4)
 c
       call set_range
@@ -8786,8 +8786,8 @@ c
       return
   999 continue
 c
-      if(l_root) write(6,1000) numprocs, ncpu_s, mmz
-      write(nprt,1000) numprocs, ncpu_s, nnz
+      if(l_root) write(6,1000) numprocs, ncpu_s, nnz
+      if(l_debug) write(nprt,1000) numprocs, ncpu_s, nnz
  1000 format(' Gridd Trouble number of processors and grid',
      +          ' partitioning do not match!',/,
      +          ' Total num of cpus   = ',i5,

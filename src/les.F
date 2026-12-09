@@ -125,12 +125,10 @@ c
       l_root = .false.
       if(myid .eq. i_root) l_root = .true.
 c
-      l_debug = .false.
-      if(idebug .eq. 1) l_debug = .true.
-c
       ts_mpi = mpi_wtime()
 c
       call read_input_file
+      l_debug = (idebug .eq. 1)
       call set_paths
       call get_units
       call gridd
@@ -345,6 +343,7 @@ c
  9997 format(' Job Execution Time = ',e15.6)
 c
  9998 continue
+      if(l_debug) close(nprt)
       call mpi_finalize(ierr)
 c
       stop

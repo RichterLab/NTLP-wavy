@@ -47,6 +47,11 @@ set `path_res` to the volume, and set `iti` and `itn` to the saved step and
 checkpoint number. The full restart also reads the `.con` companion. Keep
 the wave-start step and seed when continuing an existing wavy run.
 
+The standard run log goes to stdout. Set `idebug = 1` in
+`&computational_params` to also write a diagnostic `.mp.#####.out` file
+for each MPI rank in `path_seed`. The default `idebug = 0` skips those
+per-rank files.
+
 ## Humidity and surface exchange
 
 The second transported scalar is specific humidity in kg/kg. For a flat

@@ -1385,7 +1385,7 @@ c
       wave_l  = 1.0
       wave_k  = pi2
 c
-      write(nprt,1001) (i,xx(i), zz_tank(i),us(i),ws(i),
+      if(l_debug) write(nprt,1001) (i,xx(i), zz_tank(i),us(i),ws(i),
      +                  i=1,nnx)
  1001 format(' 1001: tank ',/,
      +       ' i ',5x,' xx ',5x,' zz ',5x,' us ',5x,
@@ -1438,7 +1438,7 @@ c
          w_tank(i) = w_tank(i) - sum_w
       enddo
 c
-      write(nprt,4001) sum, sum_w
+      if(l_debug) write(nprt,4001) sum, sum_w
  4001 format(' Mean wave height = ',e15.6,' sum w = ',e15.6)
 c
 c --------- get fourier coefficients at t = 0
@@ -1519,7 +1519,7 @@ c
          ampl_rate = 0.0
       endif
 c
-         write(nprt,3201) t1_st, t1_en, t_bndy, ampl_fac,
+         if(l_debug) write(nprt,3201) t1_st, t1_en, t_bndy, ampl_fac,
      +              ampl_rate
  3201    format('3201: t1_st = ',e15.6,' t1_en = ',e15.6,
      +       ' t_bndy = ',e15.6,' ampl_fac = ',e15.6,
@@ -1624,7 +1624,7 @@ c
       varb = varb*fnxy
       call mpi_sum_xy(varb,myid,iss,ise,1)
 c
-        write(nprt,8102) sumb, varb
+        if(l_debug) write(nprt,8102) sumb, varb
  8102   format(' 8102: sum bndy = ',e15.6,' variance bndy = ',e15.6)
 c
       return

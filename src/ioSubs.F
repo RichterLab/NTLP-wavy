@@ -885,16 +885,14 @@ c
       nvelc  = 50
       ngrd   = 25
 c
-c ------------- unit number for standard print out
-c               for each mpi task
+c ------------- open one diagnostic log per MPI task in debug mode
 c
-      nprt = 1
-c
-c ------------- open unit for standard printout
-c
-      write(path_prt,'(a,a,a,a,i5.5,a)') trim(path_seed), '/',
-     +                                  case_inp, '.mp.', myid, '.out'
-      open(nprt,file=path_prt,form='formatted')
+      if(l_debug) then
+         nprt = 1
+         write(path_prt,'(a,a,a,a,i5.5,a)') trim(path_seed), '/',
+     +                                   case_inp, '.mp.', myid, '.out'
+         open(nprt,file=path_prt,form='formatted')
+      endif
 c
       return
       end
