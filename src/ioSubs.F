@@ -6,8 +6,9 @@
       integer :: input_unit, status_code, ierr
       character(len=path_length) :: input_path, message
       character(len=24) :: input_group
-      namelist /step_params/ iti,itmax,itstr,it_his,it_viz,itn,
-     +                 imean,ihst,iviz,itape,cfl,ifix_dt,fixed_dt
+      namelist /step_params/ iti,itmax,itn,imean,ihst,iviz,itape,
+     +                 checkpoint_start_time,history_start_time,
+     +                 viz_start_time,cfl,ifix_dt,fixed_dt
       namelist /io_params/ case_inp,path_seed,path_res,path_ran
       namelist /computational_params/ ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
@@ -55,8 +56,13 @@
 
       if(iti .lt. 0 .or. itmax .le. iti .or. itmax .gt. 999999)
      +   call input_error('Require 0 <= iti < itmax <= 999999')
-      if(imean .le. 0 .or. itape .le. 0 .or. itcut .le. 0)
-     +   call input_error('imean, itape and itcut must be positive')
+      if(imean .le. 0 .or. itcut .le. 0)
+     +   call input_error('imean and itcut must be positive')
+      if(itape .le. 0.0)
+     +   call input_error('itape must be positive (seconds)')
+      if(min(checkpoint_start_time,history_start_time,
+     +       viz_start_time) .lt. 0.0)
+     +   call input_error('Output start times must be nonnegative')
       if(cfl .le. 0.0 .or. fixed_dt .le. 0.0)
      +   call input_error('cfl and fixed_dt must be positive')
       if(len_trim(case_inp) .ne. len(case_inp) .or.
@@ -231,14 +237,17 @@ c
       use con_data
       use con_stats
 c
-      data ionce /0/
-      save ionce
+      real :: step_end, latest_step_end
+      save latest_step_end
 c
       if(it .ne. istart) then
 c
 c ---------- increment time if not first time through
 c
          time=time+dt
+      else
+c The initial clock is zero or the end time restored from a checkpoint.
+         latest_step_end = time
       endif
 c
       if(istart .eq. 0) then
@@ -250,31 +259,17 @@ c
 c     dt    = dt1
 c     dt1   = dt_new
       mnout = (mod(it,imean).eq.0).or. (it.eq.1)
-      mtape = (mod(it,itape).eq.0)
       micut = (mod(it,itcut).eq.0)
 c
-c ---------- decide frequency history fields are saved
-c
-      if(ihst .le. 0) then
-         mhis = .false.
-      else
-         mhis = (mod(it,ihst).eq.0 .and. it .ge. it_his)
-      endif
-c
-c ---------- decide frequency viz fields are saved
-c
-      if(iviz .le. 0) then
-         msave_v = .false.
-      else
-         msave_v = (mod(it,iviz).eq.0 .and. it .ge. it_viz)
-      endif
-c
-c ---------- decide whether velocity fields are saved
-c
-      msave = .false.
-      if(it .ge. itstr .and. mtape) then
+c Track the latest step end so a change in dt cannot repeat
+c or skip a target between two completed steps.
+      step_end = time + dt
+      mhis = output_due(ihst,history_start_time)
+      msave_v = output_due(iviz,viz_start_time)
+      msave = output_due(itape,checkpoint_start_time)
+      latest_step_end = max(latest_step_end,step_end)
+      if(msave) then
          itn=itn+1
-         msave = .true.
          call get_output_filenames
       endif
 c
@@ -327,6 +322,23 @@ c9901 format(' 9901 set_sav',/,
 c    +       ' it = ',i5,' i_move_step = ',i8,' t_zero = ',e15.6)
 c
       return
+      contains
+
+      logical function output_due(interval,start_time)
+      real, intent(in) :: interval, start_time
+      real :: before, after, first
+
+      output_due = .false.
+      if(interval .le. 0.0) return
+
+c Compare interval counts with a few ulps of tolerance at a boundary.
+      before = latest_step_end / interval
+      after = step_end / interval
+      first = start_time / interval
+      after = aint(after + 2.0*spacing(after))
+      output_due = after .gt. aint(before + 2.0*spacing(before))
+     +             .and. after .ge. first - 2.0*spacing(first)
+      end function output_due
       end
 
       subroutine print(lu,it,iz_strt,iz_end)

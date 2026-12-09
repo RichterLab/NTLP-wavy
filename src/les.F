@@ -66,15 +66,12 @@ c                  = 1  ; call moving 3d surface (water waves)
 c                  = 2  ; call moving 3d surface with time varying amplitude
 c                  = 3  ; call moving 3d surface with time varying amplitude (tank)
 c
-c       ihst    = nn; frequency at which global variables are output in history file
-c               < 0 ; no history files
-c
-c       iviz    = nn; frequency at which slices are written to viz.nc
-c               < 0 ; no viz files
-c
-c       it_his  = time step where history files start, incremented by itape
-c
-c       it_viz  = first eligible step for writing slices
+c       ihst    = history output interval in model seconds
+c       iviz    = slice output interval in model seconds
+c                 A nonpositive ihst or iviz disables that output.
+c       itape   = checkpoint interval in model seconds
+c       history_start_time, viz_start_time, checkpoint_start_time
+c               = earliest eligible target time in model seconds
 c
 c       ismlt   = 1 ; use businger formulas in MO
 c                 0 ; use large and everyone elses formulas in MO

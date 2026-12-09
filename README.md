@@ -46,11 +46,28 @@ set `path_res` to the volume, and set `iti` and `itn` to the saved step and
 checkpoint number. The full restart also reads the `.con` companion. Keep
 the wave-start step and seed when continuing an existing wavy run.
 
+## Output cadence
+
+In `&step_params`, set `itape` for checkpoints, `ihst` for `history.nc`,
+and `iviz` for `viz.nc`. All three intervals are in model seconds. Set
+`ihst` or `iviz` to zero or a negative value to disable that output.
+`itape` must be positive.
+
+`checkpoint_start_time`, `history_start_time`, and `viz_start_time` are
+optional gates in model seconds and default to `0.0`. For example,
+`iviz = 10.0` and `viz_start_time = 95.0` give the first slice target at
+100 seconds. The solver writes on the first completed step that reaches
+each eligible target, with at most one write per stream per step. A full restart
+continues from the checkpoint's model clock. A volume-only start begins
+at zero. For NetCDF records, `time + dt` gives the completed step's time.
+
+When updating an older `params.in`, remove `itstr`, `it_his`, and `it_viz`.
+Convert the old interval values from steps to seconds when choosing the
+new settings. `itmax` and `imean` still count steps.
+
 ## Visualization slices
 
-Set `iviz` in `&step_params` to a positive interval, for example `iviz = 25`.
-The solver writes `viz.nc` in `path_seed` on multiples of that interval at
-or after `it_viz`. Use `viz_i`, `viz_j`, and `viz_k` in
+The solver writes `viz.nc` in `path_seed`. Use `viz_i`, `viz_j`, and `viz_k` in
 `&computational_params` to select one-based YZ, XZ, and XY indices.
 Omit an orientation or set its list to zero to skip it when
 another orientation is selected. If all three lists are omitted, the solver

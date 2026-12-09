@@ -1,9 +1,7 @@
 c ----------------------------------------------------------------------
       module pars
 c ----------------------------------------------------------------------
-      integer :: iti = 0, itmax = 1000, itstr = 1,
-     +           it_his = 1, it_viz = 1
-      integer :: imean = 5, ihst = 5, iviz = 25, itape = 1000,
+      integer :: iti = 0, itmax = 1000, imean = 5,
      +           ismlt = 0, ifree = 2, isfc = 0, iradup = 0,
      +           iupwnd = 1, iskew = 1, ibuoy = 1, ifilt = 0,
      +           itcut = 1, isubs = 0, ibrcl = 0, i_move_step = -1,
@@ -13,6 +11,9 @@ c ----------------------------------------------------------------------
      +           i_fft = 1, i_dir = 1, i_sponge = 1,
      +           wave_seed = 1, wave_cutoff_divisor = 3
       integer, parameter :: iocean = 0, i3d_surf = 1, k8 = 8
+      real :: itape = 100.0, ihst = 0.5, iviz = 2.5,
+     +        checkpoint_start_time = 0.0, history_start_time = 0.0,
+     +        viz_start_time = 0.0
       real :: domain_x = 3000.0, domain_y = 3000.0,
      +        domain_z = 1500.0, first_face_height = 1.0,
      +        initial_boundary_layer_height = 400.0,
@@ -53,7 +54,7 @@ c ----------------------------------------------------------------------
       integer  ::   nvel, npre, nprt, nvelc, ngrd,
      +              kfile, jfile, ibcl, ibcu, igrdr
       integer ::    itn = 0
-      logical ::    mnout, micut, mtape, mhis, msave,
+      logical ::    mnout, micut, mhis, msave,
      +              l_root, l_debug, msave_v
 c ----------------------------------------------------------------------
       real    ::    windm,u1xy,v1xy,t1xy(nscl),
