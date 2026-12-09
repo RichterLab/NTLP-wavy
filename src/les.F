@@ -179,11 +179,6 @@ c
       call get_dt(it)
  9000 continue
       call set_sav(it,iti)
-      if(l_root) then
-         write(output_unit,'(a,i0,a,es12.5,a,f14.6,a)')
-     +      'it=',it,' dt=',dt,' s time=',time,' s'
-         flush(output_unit)
-      endif
 c
 c --------- specially designed surface cooling routine
 c           for gabls run
@@ -264,6 +259,12 @@ c
 c --------- solve for pressure
 c
       call psolver(istage)
+      if(l_root .and. istage .eq. 1) then
+         write(output_unit,'(a,i0,a,es12.5,a,i0,a,f14.6,a)')
+     +      'it=',it,', dt=',dt,' s, p_iter=',int(p_iter),
+     +      ', time=',time,' s'
+         flush(output_unit)
+      endif
 c     call chk_div
 c     call chk_flux
 c
