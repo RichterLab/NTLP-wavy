@@ -73,10 +73,14 @@ scalar, and the buoyancy and stability terms use potential temperature.
 The solver requires two-scalar volumes for `path_ran` and `path_res`.
 Generate a new flat spin-up volume with this solver before the wave ramp.
 Use new output directories for the two runs. Humidity diagnostics in
-`history.nc` include specific humidity, relative humidity, and vapor flux
-profiles, plus `qsfc` and `wqsfc`. The relative humidity profile is `rh`.
-`viz.nc` includes `qv` and `rh` slices for each selected orientation. Both files use
-the same reference-pressure calculation for relative humidity in percent.
+`history.nc` include specific humidity `qxym`, its variance `qps`, relative
+humidity `rhxym`, and vapor flux profiles `wqle`, `wqsb`, and `wq_tot`.
+Surface diagnostics are `tsfc`, `wtsfc`, `qsfc`, and `wqsfc`.
+The air temperature profile `tempxym` and both RH diagnostics use a dry-adiabatic
+hydrostatic reference profile anchored at `reference_temperature` and
+`surface_pressure` at zero height. `txym` holds potential temperature.
+`viz.nc` includes `qv` and `rh` slices for each selected orientation.
+Both files report relative humidity in percent.
 
 ## Run length and output cadence
 

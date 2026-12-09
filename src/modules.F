@@ -163,11 +163,11 @@ c Modified Magnus fit used by the original wavy solver, in Pa.
      +                    reference_temperature
       real, intent(out) :: pressure,exner_factor
 
-      pressure = surface_pressure *
-     +         exp(-gravity*height/(dry_air_gas_constant *
-     +                              reference_temperature))
-      exner_factor = (pressure/surface_pressure)**
-     +               (dry_air_gas_constant/dry_air_heat_capacity)
+c For a dry adiabat, the Exner factor equals T_base / T_ref.
+      exner_factor = 1.0 - gravity*height /
+     +              (dry_air_heat_capacity*reference_temperature)
+      pressure = surface_pressure * exner_factor**
+     +           (dry_air_heat_capacity/dry_air_gas_constant)
       end subroutine humidity_reference_state
 
       pure real function rh(qv,temperature,pressure)
