@@ -167,8 +167,13 @@ c
 c
 c --------------- time loop ------------
 c
+      if(l_root) call print_run_state
+      if(tmax .gt. 0.0 .and. time .ge. tmax) then
+         if(l_root) write(*,*) 'Saved model time already meets tmax: ',
+     +                        time, ' s at step ',it
+         go to 99001
+      endif
       if(l_root) then
-         call print_run_state
          if(ihst .gt. 0) call history_open
       endif
       tzero = time
@@ -299,6 +304,18 @@ c
       if(l_root .and. mhis .and. istage .eq. 3)
      +   call history_write(it)
  8999 continue
+c
+c Check the completed step time before get_dt updates dt.
+      if(tmax .gt. 0.0 .and. time+dt .ge. tmax) then
+         if(l_root) write(*,*) 'Reached tmax at ',time+dt,
+     +                        ' s, step ',it
+         go to 99000
+      endif
+      if(it .ge. itmax) then
+         if(l_root) write(*,*) 'Reached itmax at step ',it,
+     +                        ', model time ',time+dt,' s'
+         go to 99000
+      endif
       call get_max
       call get_dt(it)
 c
@@ -311,12 +328,12 @@ c
          call get_orbit
       endif
 c
-      if (it.ge.itmax) go to 99000
       go to 9000
 c
 99000 continue
       if(l_root .and. ihst .gt. 0) call history_close
       if(l_root) call viz_close
+99001 continue
       te_mpi = mpi_wtime()
       write(6,9997) (te_mpi - ts_mpi)
  9997 format(' Job Execution Time = ',e15.6)

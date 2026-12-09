@@ -6,7 +6,7 @@
       integer :: input_unit, status_code, ierr
       character(len=path_length) :: input_path, message
       character(len=24) :: input_group
-      namelist /step_params/ iti,itmax,itn,imean,ihst,iviz,itape,
+      namelist /step_params/ iti,itmax,tmax,itn,imean,ihst,iviz,itape,
      +                 checkpoint_start_time,history_start_time,
      +                 viz_start_time,cfl,ifix_dt,fixed_dt
       namelist /io_params/ case_inp,path_seed,path_res,path_ran
@@ -58,6 +58,8 @@
 
       if(iti .lt. 0 .or. itmax .le. iti .or. itmax .gt. 999999)
      +   call input_error('Require 0 <= iti < itmax <= 999999')
+      if(.not. (tmax .ge. 0.0))
+     +   call input_error('tmax must be nonnegative (seconds)')
       if(imean .le. 0 .or. itcut .le. 0)
      +   call input_error('imean and itcut must be positive')
       if(itape .le. 0.0)

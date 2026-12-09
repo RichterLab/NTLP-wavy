@@ -11,7 +11,7 @@ c ----------------------------------------------------------------------
      +           i_fft = 1, i_dir = 1, i_sponge = 1,
      +           wave_seed = 1, wave_cutoff_divisor = 3
       integer, parameter :: iocean = 0, i3d_surf = 1, k8 = 8
-      real :: itape = 100.0, ihst = 0.5, iviz = 2.5,
+      real :: tmax = 0.0, itape = 100.0, ihst = 0.5, iviz = 2.5,
      +        checkpoint_start_time = 0.0, history_start_time = 0.0,
      +        viz_start_time = 0.0
       real :: initial_specific_humidity = 0.015,

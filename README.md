@@ -73,7 +73,13 @@ profiles, plus `qsfc` and `wqsfc`. The relative humidity profile is `rh`.
 `viz.nc` includes `qv` and `rh` slices for each selected orientation. Both files use
 the same reference-pressure calculation for relative humidity in percent.
 
-## Output cadence
+## Run length and output cadence
+
+In `&step_params`, set `itmax` to the final step number and optionally
+set `tmax` to the final model time in seconds. The solver stops after the
+first completed step that reaches either limit. `tmax = 0.0` disables the
+time limit. On a full restart, `tmax` uses the saved model clock. Output
+on the final step follows the regular schedule.
 
 In `&step_params`, set `itape` for checkpoints, `ihst` for `history.nc`,
 and `iviz` for `viz.nc`. All three intervals are in model seconds. Set
