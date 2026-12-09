@@ -195,65 +195,67 @@ contains
   subroutine open_viz
     character(len=:), allocatable :: path
     character(len=3) :: stored_case
-    logical :: exists
+    logical :: append_file
     integer :: axis_dims(3), axis_ids(3), time_dim, plane_dim, dims(4)
-    integer :: orientation, field, nplanes, status, last_step, scalar_count
+    integer :: orientation, field, nplanes, status, last_step, scalar_count, create_mode
     integer, allocatable :: stored_indices(:)
 
     path = trim(path_seed)//'/viz.nc'
-    inquire(file=path, exist=exists)
-    if (exists) then
-      if (iti == 0) call fail('viz.nc already exists for a fresh start. Use a new output directory.')
+    inquire(file=path, exist=append_file)
+    append_file = append_file .and. iti > 0
+    if (append_file) then
       call check(nf90_open(path, nf90_write, ncid))
       call check(nf90_get_att(ncid, nf90_global, 'case', stored_case))
       if (stored_case /= case) call fail('viz.nc belongs to a different case. Use a new output directory.')
       call check(nf90_get_att(ncid, nf90_global, 'scalar_count', scalar_count))
       if (scalar_count /= nscl) call fail('viz.nc has a different scalar count. Use a new output directory.')
     else
-      call check(nf90_create(path, ior(nf90_noclobber, nf90_64bit_offset), ncid))
+      create_mode = merge(nf90_clobber, nf90_noclobber, iti == 0)
+      call check(nf90_create(path, ior(create_mode, nf90_64bit_offset), ncid))
       call check(nf90_put_att(ncid, nf90_global, 'case', case))
       call check(nf90_put_att(ncid, nf90_global, 'scalar_count', nscl))
       call check(nf90_put_att(ncid, nf90_global, 'sampling', &
         'Fields after RK stage 3 on the physical grid used for that step'))
     end if
 
-    call bind_dimension('time', nf90_unlimited, exists, time_dim)
-    call bind_dimension('x', nnx, exists, axis_dims(1))
-    call bind_dimension('y', nny, exists, axis_dims(2))
-    call bind_dimension('zeta', nnz, exists, axis_dims(3))
+    call bind_dimension('time', nf90_unlimited, append_file, time_dim)
+    call bind_dimension('x', nnx, append_file, axis_dims(1))
+    call bind_dimension('y', nny, append_file, axis_dims(2))
+    call bind_dimension('zeta', nnz, append_file, axis_dims(3))
 
-    call bind_variable('step', nf90_int, [time_dim], '1', 'Completed model step', exists, step_id)
+    call bind_variable('step', nf90_int, [time_dim], '1', 'Completed model step', append_file, step_id)
     call bind_variable('time', nf90_double, [time_dim], 's', 'Simulation clock at the start of the completed step', &
-                       exists, time_id)
-    call bind_variable('dt', nf90_double, [time_dim], 's', 'Time step used for the completed step', exists, dt_id)
-    call bind_variable('zi', nf90_double, [time_dim], 'm', 'Boundary layer height', exists, zi_id)
-    call bind_variable('utau', nf90_double, [time_dim], 'm s-1', 'Friction velocity from surface shear', exists, utau_id)
-    call bind_variable('amonin', nf90_double, [time_dim], 'm', 'Obukhov length', exists, amonin_id)
-    call bind_variable('x', nf90_double, [axis_dims(1)], 'm', 'Physical x coordinate', exists, axis_ids(1))
-    call bind_variable('y', nf90_double, [axis_dims(2)], 'm', 'Physical y coordinate', exists, axis_ids(2))
-    call bind_variable('zeta', nf90_double, [axis_dims(3)], 'm', 'Computational cell-center height', exists, axis_ids(3))
+                       append_file, time_id)
+    call bind_variable('dt', nf90_double, [time_dim], 's', 'Time step used for the completed step', append_file, dt_id)
+    call bind_variable('zi', nf90_double, [time_dim], 'm', 'Boundary layer height', append_file, zi_id)
+    call bind_variable('utau', nf90_double, [time_dim], 'm s-1', 'Friction velocity from surface shear', append_file, utau_id)
+    call bind_variable('amonin', nf90_double, [time_dim], 'm', 'Obukhov length', append_file, amonin_id)
+    call bind_variable('x', nf90_double, [axis_dims(1)], 'm', 'Physical x coordinate', append_file, axis_ids(1))
+    call bind_variable('y', nf90_double, [axis_dims(2)], 'm', 'Physical y coordinate', append_file, axis_ids(2))
+    call bind_variable('zeta', nf90_double, [axis_dims(3)], 'm', 'Computational cell-center height', &
+                       append_file, axis_ids(3))
 
     do orientation = xy, yz
       nplanes = size(slices(orientation)%indices)
       if (nplanes == 0) then
-        if (exists) then
+        if (append_file) then
           status = nf90_inq_dimid(ncid, suffix(orientation)//'_plane', plane_dim)
           if (status == nf90_noerr) call fail('Slice selections differ from viz.nc. Use a new output directory.')
           if (status /= nf90_ebaddim) call check(status)
         end if
         cycle
       end if
-      call bind_dimension(suffix(orientation)//'_plane', nplanes, exists, plane_dim)
+      call bind_dimension(suffix(orientation)//'_plane', nplanes, append_file, plane_dim)
       call bind_variable(index_name(orientation), nf90_int, [plane_dim], '1', 'Selected 1-based grid index', &
-                         exists, slices(orientation)%index_id)
+                         append_file, slices(orientation)%index_id)
       call bind_variable(position_name(orientation), nf90_double, [plane_dim], 'm', 'Selected slice coordinate', &
-                         exists, slices(orientation)%position_id)
+                         append_file, slices(orientation)%position_id)
       dims = [axis_dims(plane_axes(:,orientation)), plane_dim, time_dim]
       do field = 1, nflow
         call bind_variable(trim(flow_name(field))//'_'//suffix(orientation), nf90_float, dims, &
-                           flow_units(field), flow_description(field), exists, slices(orientation)%field_ids(field))
+                           flow_units(field), flow_description(field), append_file, slices(orientation)%field_ids(field))
       end do
-      if (.not. exists) then
+      if (.not. append_file) then
         do field = 1, 7
           call check(nf90_put_att(ncid, slices(orientation)%field_ids(field), &
                                   'coordinates', trim(position_name(orientation))//' z_phys_'//suffix(orientation)))
@@ -267,10 +269,10 @@ contains
 
     do field = 1, nsurface
       call bind_variable(trim(surface_name(field)), nf90_float, [axis_dims(1:2), time_dim], surface_units(field), &
-                         surface_description(field), exists, surface_ids(field))
+                         surface_description(field), append_file, surface_ids(field))
     end do
 
-    if (exists) then
+    if (append_file) then
       call check(nf90_inquire_dimension(ncid, time_dim, len=record_index))
       if (record_index > 0) then
         call check(nf90_get_var(ncid, step_id, last_step, start=[record_index]))

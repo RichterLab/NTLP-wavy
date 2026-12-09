@@ -91,6 +91,11 @@ and `iviz` for `viz.nc`. All three intervals are in model seconds. Set
 `ihst` or `iviz` to zero or a negative value to disable that output.
 `itape` must be positive.
 
+A fresh start, including a start from `path_ran`, overwrites any existing
+`history.nc` or `viz.nc` when that output is first opened. A full checkpoint
+restart appends to compatible files that end at or before the checkpoint
+step and creates any enabled output file that is missing.
+
 `checkpoint_start_time`, `history_start_time`, and `viz_start_time` are
 optional gates in model seconds and default to `0.0`. For example,
 `iviz = 10.0` and `viz_start_time = 95.0` give the first slice target at

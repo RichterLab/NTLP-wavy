@@ -71,8 +71,7 @@ contains
 
     history_path = trim(path_his)//'/history.nc'
     inquire(file=history_path, exist=exists)
-    if (exists) then
-      if (iti == 0) call fail('history.nc already exists for a fresh start. Use a new output directory.')
+    if (exists .and. iti > 0) then
       call check(nf90_open(history_path, nf90_write, ncid))
       call check(nf90_inq_dimid(ncid, "time", time_dim))
       call check(nf90_inquire_dimension(ncid, time_dim, len=record_index))
@@ -112,7 +111,7 @@ contains
       t_diss_on_faces = .false.
       drg_zs_x_on_faces = .true.
       drg_zs_y_on_faces = .true.
-      call check(nf90_create(history_path, nf90_noclobber, ncid))
+      call check(nf90_create(history_path, merge(nf90_clobber, nf90_noclobber, iti == 0), ncid))
       call check(nf90_put_att(ncid, nf90_global, "case", case))
       call check(nf90_put_att(ncid, nf90_global, "scalar_count", nscl))
       call check(nf90_put_att(ncid, nf90_global, "iflat", iflat))
