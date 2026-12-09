@@ -17,6 +17,9 @@ module netcdf_io
   integer :: drg_y_id
   integer :: zi_id
   integer :: heat_flux_id
+  integer :: surface_temperature_id, qsfc_id, wqsfc_id
+  integer :: qv_mean_id, qv_variance_id, rh_id
+  integer :: qv_flux_resolved_id, qv_flux_sgs_id, qv_flux_total_id
   integer :: p_iter_id
   integer :: p_err_id
   integer :: divgmax_id
@@ -57,7 +60,7 @@ module netcdf_io
 contains
 
   subroutine history_open
-    use pars, only: case, iti, nnz, path_his, iflat, i_move_step, i_spec, i_dir, wave_seed, &
+    use pars, only: case, iti, nnz, nscl, path_his, iflat, i_move_step, i_spec, i_dir, wave_seed, &
                     wave_cutoff_divisor, wave_ramp_delay, wave_ramp_duration
     use con_stats, only: z, zz
     integer :: time_dim, zu_dim, zw_dim, last_step
@@ -83,6 +86,7 @@ contains
       if (stored_case /= case) call fail('History belongs to a different case. Use a new output directory.')
       call check_history_grid("zu", zz(1:nnz))
       call check_history_grid("zw", z(0:nnz))
+      call check_history_setting("scalar_count", nscl)
       call check_history_setting("iflat", iflat)
       call check_history_setting("wave_start_step", i_move_step)
       call check_history_setting("wave_spectrum", i_spec)
@@ -110,6 +114,7 @@ contains
       drg_zs_y_on_faces = .true.
       call check(nf90_create(history_path, nf90_noclobber, ncid))
       call check(nf90_put_att(ncid, nf90_global, "case", case))
+      call check(nf90_put_att(ncid, nf90_global, "scalar_count", nscl))
       call check(nf90_put_att(ncid, nf90_global, "iflat", iflat))
       call check(nf90_put_att(ncid, nf90_global, "wave_start_step", i_move_step))
       call check(nf90_put_att(ncid, nf90_global, "wave_spectrum", i_spec))
@@ -135,6 +140,9 @@ contains
       call define_real("drg_y", "m2 s-2", "Spanwise pressure stress at the first center", [time_dim], drg_y_id)
       call define_real("zi", "m", "Boundary layer height", [time_dim], zi_id)
       call define_real("heat_flux", "K m s-1", "Surface potential temperature flux", [time_dim], heat_flux_id)
+      call define_real("surface_temperature", "K", "Mean wall temperature", [time_dim], surface_temperature_id)
+      call define_real("qsfc", "kg kg-1", "Mean saturated surface specific humidity", [time_dim], qsfc_id)
+      call define_real("wqsfc", "kg kg-1 m s-1", "Mean upward surface vapor flux", [time_dim], wqsfc_id)
       call define_real("p_iter", "1", "Pressure iteration count", [time_dim], p_iter_id)
       call define_real("p_err", "", "Pressure iteration residual from the solver", [time_dim], p_err_id)
       call define_real("divgmax", "s-2", "Maximum plane-mean squared flux divergence", [time_dim], divgmax_id)
@@ -154,6 +162,9 @@ contains
                        [zu_dim, time_dim], wps_id)
       call define_real("tps", "K2", "Potential temperature variance", &
                        [zu_dim, time_dim], tps_id)
+      call define_real("qv_mean", "kg kg-1", "Mean specific humidity", [zu_dim, time_dim], qv_mean_id)
+      call define_real("qv_variance", "kg2 kg-2", "Specific humidity variance", [zu_dim, time_dim], qv_variance_id)
+      call define_real("rh", "%", "Mean relative humidity using reference-level pressure", [zu_dim, time_dim], rh_id)
       call define_real("uwle", "m2 s-2", "Resolved streamwise momentum flux", &
                        [zw_dim, time_dim], uwle_id)
       call define_real("uwsb", "m2 s-2", "Subgrid streamwise momentum flux", &
@@ -172,6 +183,12 @@ contains
                        [zw_dim, time_dim], wtsb_id)
       call define_real("wt_tot", "K m s-1", "Total potential temperature flux", &
                        [zw_dim, time_dim], wt_tot_id)
+      call define_real("qv_flux_resolved", "kg kg-1 m s-1", "Resolved vapor flux", &
+                       [zw_dim, time_dim], qv_flux_resolved_id)
+      call define_real("qv_flux_sgs", "kg kg-1 m s-1", "Subgrid vapor flux", &
+                       [zw_dim, time_dim], qv_flux_sgs_id)
+      call define_real("qv_flux_total", "kg kg-1 m s-1", "Total vapor flux", &
+                       [zw_dim, time_dim], qv_flux_total_id)
       call define_real("drg_z_x", "m2 s-2", "Streamwise pressure stress profile", &
                        [zu_dim, time_dim], drg_z_x_id)
       call define_real("drg_z_y", "m2 s-2", "Spanwise pressure stress profile", &
@@ -217,6 +234,9 @@ contains
     call check(nf90_inq_varid(ncid, "drg_y", drg_y_id))
     call check(nf90_inq_varid(ncid, "zi", zi_id))
     call check(nf90_inq_varid(ncid, "heat_flux", heat_flux_id))
+    call check(nf90_inq_varid(ncid, "surface_temperature", surface_temperature_id))
+    call check(nf90_inq_varid(ncid, "qsfc", qsfc_id))
+    call check(nf90_inq_varid(ncid, "wqsfc", wqsfc_id))
     call check(nf90_inq_varid(ncid, "p_iter", p_iter_id))
     call check(nf90_inq_varid(ncid, "p_err", p_err_id))
     call check(nf90_inq_varid(ncid, "divgmax", divgmax_id))
@@ -228,6 +248,9 @@ contains
     call check(nf90_inq_varid(ncid, "vps", vps_id))
     call check(nf90_inq_varid(ncid, "wps", wps_id))
     call check(nf90_inq_varid(ncid, "tps", tps_id))
+    call check(nf90_inq_varid(ncid, "qv_mean", qv_mean_id))
+    call check(nf90_inq_varid(ncid, "qv_variance", qv_variance_id))
+    call check(nf90_inq_varid(ncid, "rh", rh_id))
     call check(nf90_inq_varid(ncid, "uwle", uwle_id))
     call check(nf90_inq_varid(ncid, "uwsb", uwsb_id))
     call check(nf90_inq_varid(ncid, "uw_tot", uw_tot_id))
@@ -237,6 +260,9 @@ contains
     call check(nf90_inq_varid(ncid, "wtle", wtle_id))
     call check(nf90_inq_varid(ncid, "wtsb", wtsb_id))
     call check(nf90_inq_varid(ncid, "wt_tot", wt_tot_id))
+    call check(nf90_inq_varid(ncid, "qv_flux_resolved", qv_flux_resolved_id))
+    call check(nf90_inq_varid(ncid, "qv_flux_sgs", qv_flux_sgs_id))
+    call check(nf90_inq_varid(ncid, "qv_flux_total", qv_flux_total_id))
     call check(nf90_inq_varid(ncid, "drg_z_x", drg_z_x_id))
     call check(nf90_inq_varid(ncid, "drg_z_y", drg_z_y_id))
     call check(nf90_inq_varid(ncid, "drg_zs_x", drg_zs_x_id))
@@ -254,11 +280,11 @@ contains
   end subroutine history_variables
 
   subroutine history_write(it)
-    use pars, only: nnz, p_iter, p_err, eavg
-    use con_data, only: time, dt, utau, uwsfc, vwsfc, drg_x, drg_y, zi, wtsfc
+    use pars, only: nnz, iqv, p_iter, p_err, eavg
+    use con_data, only: time, dt, utau, uwsfc, vwsfc, drg_x, drg_y, zi, wtsfc, tsfcc
     use con_stats, only: divz, uxym, vxym, wxym, txym, ups, vps, wps, tps, &
                          uwle, uwsb, uw_tot, vwle, vwsb, vw_tot, wtle, wtsb, wt_tot, &
-                         uwsb_surface, vwsb_surface, wtsb_surface, &
+                         uwsb_surface, vwsb_surface, wtsb_surface, rhxym, &
                          drg_z_x, drg_z_y, drg_zs_x, drg_zs_y, englez, &
                          t_rprod, t_sprod, t_buoy, t_diss, t_wq, t_wp, t_tau, t_tran
     integer, intent(in) :: it
@@ -272,6 +298,9 @@ contains
     call check(nf90_put_var(ncid, drg_y_id, drg_y, start=[record_index]))
     call check(nf90_put_var(ncid, zi_id, zi, start=[record_index]))
     call check(nf90_put_var(ncid, heat_flux_id, wtsfc(1), start=[record_index]))
+    call check(nf90_put_var(ncid, surface_temperature_id, tsfcc(1), start=[record_index]))
+    call check(nf90_put_var(ncid, qsfc_id, tsfcc(iqv), start=[record_index]))
+    call check(nf90_put_var(ncid, wqsfc_id, wtsfc(iqv), start=[record_index]))
     call check(nf90_put_var(ncid, p_iter_id, p_iter, start=[record_index]))
     call check(nf90_put_var(ncid, p_err_id, p_err, start=[record_index]))
     call check(nf90_put_var(ncid, divgmax_id, maxval(divz(1:nnz)), start=[record_index]))
@@ -283,6 +312,9 @@ contains
     call put_profile(vps_id, vps(1:nnz))
     call put_profile_on_file_grid(wps_id, wps(1:nnz), wps_on_faces)
     call put_profile(tps_id, tps(1:nnz,1))
+    call put_profile(qv_mean_id, txym(1:nnz,iqv))
+    call put_profile(qv_variance_id, tps(1:nnz,iqv))
+    call put_profile(rh_id, rhxym(1:nnz))
     ! The no-through-flow condition makes the resolved surface flux zero.
     call put_profile(uwle_id, [0.0, uwle(1:nnz)])
     call put_profile(uwsb_id, [uwsb_surface, uwsb(1:nnz)])
@@ -291,8 +323,11 @@ contains
     call put_profile(vwsb_id, [vwsb_surface, vwsb(1:nnz)])
     call put_profile(vw_tot_id, [vwsb_surface, vw_tot(1:nnz)])
     call put_profile(wtle_id, [0.0, wtle(1:nnz,1)])
-    call put_profile(wtsb_id, [wtsb_surface, wtsb(1:nnz,1)])
-    call put_profile(wt_tot_id, [wtsb_surface, wt_tot(1:nnz,1)])
+    call put_profile(wtsb_id, [wtsb_surface(1), wtsb(1:nnz,1)])
+    call put_profile(wt_tot_id, [wtsb_surface(1), wt_tot(1:nnz,1)])
+    call put_profile(qv_flux_resolved_id, [0.0, wtle(1:nnz,iqv)])
+    call put_profile(qv_flux_sgs_id, [wtsb_surface(iqv), wtsb(1:nnz,iqv)])
+    call put_profile(qv_flux_total_id, [wtsb_surface(iqv), wt_tot(1:nnz,iqv)])
     call put_profile(drg_z_x_id, drg_z_x(1:nnz))
     call put_profile(drg_z_y_id, drg_z_y(1:nnz))
     call put_profile_on_file_grid(drg_zs_x_id, drg_zs_x(1:nnz), drg_zs_x_on_faces)

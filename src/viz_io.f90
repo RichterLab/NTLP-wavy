@@ -3,11 +3,12 @@ module viz_io
   use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_REAL4, MPI_SUCCESS
   use netcdf
   use pars, only: case, i_root, iti, iy_s, iy_e, iz_s, iz_e, l_root, myid, nnx, nny, nnz, &
-                  numprocs, path_seed, pxym, viz_i, viz_j, viz_k
+                  numprocs, path_seed, pxym, viz_i, viz_j, viz_k, iqv, nscl, surface_pressure
   use fields, only: e, gm, hdot_t, p, t, u, u_orbit, v, v_orbit, w, w_orbit, wf, &
                     xgrid, ygrid, zgrid_u, zgrid_w
-  use con_data, only: amonin, c23, dt, time, utau, zi
+  use con_data, only: amonin, c23, dt, grav, t00, time, utau, zi
   use con_stats, only: zz
+  use moisture, only: rh, humidity_reference_state
   implicit none
   private
   public :: viz_write, viz_close
@@ -19,14 +20,16 @@ module viz_io
   character(len=4), parameter :: index_name(3) = ['k_xy', 'j_xz', 'i_yz']
   character(len=7), parameter :: position_name(3) = [character(len=7) :: 'zeta_xy', 'y_xz', 'x_yz']
 
-  integer, parameter :: nflow = 9, nsurface = 7
+  integer, parameter :: nflow = 11, nsurface = 7
   character(len=24), parameter :: flow_name(nflow) = [character(len=24) :: &
-    'u', 'v', 'w', 'theta', 'pressure_perturbation', 'grid_speed', 'vertical_flux_velocity', 'z_phys', 'z_face']
+    'u', 'v', 'w', 'theta', 'qv', 'rh', 'pressure_perturbation', &
+    'grid_speed', 'vertical_flux_velocity', 'z_phys', 'z_face']
   character(len=8), parameter :: flow_units(nflow) = [character(len=8) :: &
-    'm s-1', 'm s-1', 'm s-1', 'K', 'm2 s-2', 'm s-1', 'm s-1', 'm', 'm']
+    'm s-1', 'm s-1', 'm s-1', 'K', 'kg kg-1', '%', 'm2 s-2', 'm s-1', 'm s-1', 'm', 'm']
   character(len=76), parameter :: flow_description(nflow) = [character(len=76) :: &
     'Cartesian streamwise velocity', 'Cartesian spanwise velocity', 'Cartesian vertical velocity', &
-    'Potential temperature', 'Kinematic pressure diagnostic p - pxym - (2/3)e', &
+    'Potential temperature', 'Specific humidity', 'Relative humidity using reference-level pressure', &
+    'Kinematic pressure diagnostic p - pxym - (2/3)e', &
     'Vertical grid speed at the upper cell face', 'Contravariant vertical flux velocity at the upper cell face', &
     'Physical height of the cell center', 'Physical height of the upper cell face']
 
@@ -109,6 +112,7 @@ contains
     integer :: counts(0:numprocs-1), offsets(0:numprocs-1)
     integer :: lower(2), upper(2), extent(2), dims(2), grid_shape(3), point(3)
     integer :: nfields, send_count, total, rank, a, b, i, j, k, first, last, ierr
+    real :: level_pressure, exner_factor, rh_value
     ! Use the external binding for MPI modules that omit this collective.
     external :: MPI_Gatherv
 
@@ -121,11 +125,15 @@ contains
     point(normal_axis(orientation)) = grid_index
     first = 1
     do b = lower(2), upper(2)
+      point(plane_axes(2,orientation)) = b
+      ! The vertical index is fixed for XY and shared by each row of XZ and YZ.
+      k = point(3)
+      if (.not. surface) &
+        call humidity_reference_state(zz(k), surface_pressure, grav, t00, level_pressure, exner_factor)
       do a = lower(1), upper(1)
-        point(plane_axes(:,orientation)) = [a, b]
+        point(plane_axes(1,orientation)) = a
         i = point(1)
         j = point(2)
-        k = point(3)
         last = first + nfields - 1
         if (surface) then
           ! Use the active lower mesh face so the waterline matches z_phys.
@@ -133,7 +141,8 @@ contains
             u_orbit(i,j), v_orbit(i,j), w_orbit(i,j), &
             -p(i,j,1)*gm(i,j,1,2)*gm(i,j,1,1), -p(i,j,1)*gm(i,j,1,3)*gm(i,j,1,1)], real32)
         else
-          local(first:last) = real([u(i,j,k), v(i,j,k), w(i,j,k), t(i,j,1,k), &
+          rh_value = rh(t(i,j,iqv,k), t(i,j,1,k)*exner_factor, level_pressure)
+          local(first:last) = real([u(i,j,k), v(i,j,k), w(i,j,k), t(i,j,1,k), t(i,j,iqv,k), rh_value, &
             p(i,j,k)-pxym(k)-c23*e(i,j,k), gm(i,j,k,5), wf(i,j,k), zgrid_u(i,j,k), zgrid_w(i,j,k,1)], real32)
         end if
         first = last + 1
@@ -188,7 +197,7 @@ contains
     character(len=3) :: stored_case
     logical :: exists
     integer :: axis_dims(3), axis_ids(3), time_dim, plane_dim, dims(4)
-    integer :: orientation, field, nplanes, status, last_step
+    integer :: orientation, field, nplanes, status, last_step, scalar_count
     integer, allocatable :: stored_indices(:)
 
     path = trim(path_seed)//'/viz.nc'
@@ -198,9 +207,12 @@ contains
       call check(nf90_open(path, nf90_write, ncid))
       call check(nf90_get_att(ncid, nf90_global, 'case', stored_case))
       if (stored_case /= case) call fail('viz.nc belongs to a different case. Use a new output directory.')
+      call check(nf90_get_att(ncid, nf90_global, 'scalar_count', scalar_count))
+      if (scalar_count /= nscl) call fail('viz.nc has a different scalar count. Use a new output directory.')
     else
       call check(nf90_create(path, ior(nf90_noclobber, nf90_64bit_offset), ncid))
       call check(nf90_put_att(ncid, nf90_global, 'case', case))
+      call check(nf90_put_att(ncid, nf90_global, 'scalar_count', nscl))
       call check(nf90_put_att(ncid, nf90_global, 'sampling', &
         'Fields after RK stage 3 on the physical grid used for that step'))
     end if
@@ -242,11 +254,11 @@ contains
                            flow_units(field), flow_description(field), exists, slices(orientation)%field_ids(field))
       end do
       if (.not. exists) then
-        do field = 1, 5
+        do field = 1, 7
           call check(nf90_put_att(ncid, slices(orientation)%field_ids(field), &
                                   'coordinates', trim(position_name(orientation))//' z_phys_'//suffix(orientation)))
         end do
-        do field = 6, 7
+        do field = 8, 9
           call check(nf90_put_att(ncid, slices(orientation)%field_ids(field), &
                                   'coordinates', trim(position_name(orientation))//' z_face_'//suffix(orientation)))
         end do

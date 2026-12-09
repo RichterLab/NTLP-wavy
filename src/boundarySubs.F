@@ -9,28 +9,15 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: saturation_specific_humidity
 c
-      if(isfc .eq. 0) then ! given qstar compute surface temp
-      write(nprt,2000) qstar(1)
- 2000 format(' 2000 in set_lower_bc: qstar = ',e15.6)
-c
-      do j=iys,iye
-      do i=1,nnx
-         t3tbc(i,j,1)  = qstar(1)
-         t_grnd(i,j,1) = tsfcc(1)
-      enddo
-      enddo
-c
-      else ! given surface temp compute qstar
-c
-      do j=iys,iye
-      do i=1,nnx
-         t3tbc(i,j,1)  = -99999.0
-         t_grnd(i,j,1) = tsfcc(1)
-      enddo
-      enddo
-c
-      endif
+      if(isfc .eq. 1) tsfcc(1) = surface_temperature
+      if(iti .eq. 0) tsfcc(iqv) =
+     +     saturation_specific_humidity(tsfcc(1),surface_pressure)
+      t3tbc(:,:,1) = qstar(1)
+      t3tbc(:,:,iqv) = wtsfc(iqv)
+      t_grnd(:,:,1) = tsfcc(1)
+      t_grnd(:,:,iqv) = tsfcc(iqv)
 c
       return
       end
@@ -333,9 +320,9 @@ c
             t22bc(i,j) = 0.0
             t23bc(i,j) = tau23m(i,j)
             t33bc(i,j) = 0.0
-            t1tbc(i,j,1) = 0.0
-            t2tbc(i,j,1) = 0.0
-            t3tbc(i,j,1) = taut3m(i,j,1)
+            t1tbc(i,j,:) = 0.0
+            t2tbc(i,j,:) = 0.0
+            t3tbc(i,j,:) = taut3m(i,j,:)
          enddo
          enddo
 c
@@ -350,9 +337,9 @@ c
             pbc(ix,iy,2) = 0.0
             pbc2(ix,iy,2) = 0.0
 c
-            wfbc(i,j,2)  = 0.0
-            ufbc(i,j,2)  = 0.0
-            vfbc(i,j,2)  = 0.0
+            wfbc(ix,iy,2) = 0.0
+            ufbc(ix,iy,2) = 0.0
+            vfbc(ix,iy,2) = 0.0
          enddo
          enddo
 c
@@ -908,7 +895,7 @@ c
          zody = alog(z1b(i,j)/zo + 1.0)
          call mo(ibuoy,isfc,ismlt,vk,batag,zody,z1b(i,j),
      +           wind(i,j), ustar(i,j), nscl,
-     +           tlv1(1), tsurf(1), qflux(1),
+     +           tlv1, tsurf, qflux,
      +           zol, cd, ch, amol(i,j))
 c
 c ------------ build the momentum fluxes
@@ -939,6 +926,8 @@ c
       subroutine mo(ibuoy,isfc,ismlt,vk,batag,zody,z1,
      +              wind,utau,nscl,t1xy,tsfcc,qstar,
      +              zeta,cd,ch,amonin)
+      use pars, only: iqv,surface_pressure
+      use moisture, only: saturation_specific_humidity
 c
 c ---------- routine to find surface fluxes and values
 c            using MO theory. Iterate for z/L
@@ -1003,21 +992,21 @@ c
 c
 c --------- check if neutral surface layer
 c
-      if(ibuoy == 0 .or. qstar(1) == 0.) then
-          amonin   = 1000.
-          zeta     = 0.0
+      amonin = 1000.0
+      zeta = 0.0
+      if(ibuoy .eq. 0 .or. f_con .eq. 0.0) then
           utau     = windm*vk/zody
-          tsfcc(1) = t1xy(1)
+          dnom     = zody*vk74in
       else
          dnom      = amax1((zody-psis),0.01)*vk74in
          utau      = windm*vk/(zody-psim)
-         if(isfc == 0) then
-            thstar = -qstar(1)/utau
-            tsfcc(1)  = t1xy(1) - thstar*dnom
-         else
-            thstar = (t1xy(1) - tsfcc(1))/dnom
-            qstar(1)  = -utau*thstar
-         endif
+      endif
+      if(isfc .eq. 0) then
+         tsfcc(1) = t1xy(1) + qstar(1)*dnom/utau
+      else
+         qstar(1) = utau*(tsfcc(1)-t1xy(1))/dnom
+      endif
+      if(ibuoy .ne. 0 .and. batagk*qstar(1) .ne. 0.0) then
          amonin = -utau**3/(batagk*qstar(1))
          zeta   = z1/amonin
       endif
@@ -1028,11 +1017,10 @@ c
         ch = qstar(1)/dnom_ch
       endif
 c
-c ------ example of other scalars (specified surface value and source)
-c
-c     qstar(2) = qstar(1)*(t1xy(2) - tsfcc(2))/(t1xy(1) - tsfcc(1))
-c
-c     tsfcc(2) = t1xy(2) - qstar(2)*(t1xy(1) - tsfcc(1))/qstar(1)
+c Saturation follows the wall temperature set or diagnosed above.
+      tsfcc(iqv) = saturation_specific_humidity(tsfcc(1),
+     +                                          surface_pressure)
+      qstar(iqv) = utau*(tsfcc(iqv)-t1xy(iqv))/dnom
 c
       return
       end
@@ -1367,6 +1355,7 @@ c
       use fields
       use con_data
       use con_stats
+      use moisture, only: saturation_specific_humidity
       real buf(3+nscl)
       include 'mpif.h'
       integer istatus(mpi_status_size)
@@ -1418,8 +1407,8 @@ c
          t1xy(iscl) = buf(3+iscl)*fnxy
       enddo
       vsfc  = sqrt(u1xy*u1xy+v1xy*v1xy)
-      windm = amax1(windm,ufree)
-      vsfc  = amax1(vsfc,ufree)
+      windm = max(windm,ufree,0.00001)
+      vsfc  = max(vsfc,ufree,0.00001)
 c
 c ---------- limits for zeta
 c
@@ -1464,25 +1453,22 @@ c    +          ' phim = ',e15.6,' psim = ',e15.6)
 c
 c --------- check if neutral surface layer
 c
-      if (ibuoy.eq.0 .or. qstar(1) .eq. 0.) then
-          amonin    = 1000.
-          zeta      = 0.0
-          utau      = windm*vk/zody
-          thstar(1) = 0.0
-          t10xy(1)  = 0.0
-          tsfcc(1)  = t1xy(1)
+      amonin = 1000.0
+      zeta = 0.0
+      if(ibuoy .eq. 0 .or. f_con .eq. 0.0) then
+         utau = windm*vk/zody
+         dnom = zody*vk74in
       else
          utau = windm*vk/(zody-psim)
          dnom = (zody-psis)*vk74in
-         if(isfc .eq. 0) then
-            thstar(1) = -qstar(1)/utau
-            tsfcc(1)  = t1xy(1)-thstar(1)*dnom
-            t10xy(1)  = thstar(1)*dnom
-         else
-            thstar(1) = (t1xy(1) - tsfcc(1))/dnom
-            t10xy(1)  = thstar(1)*dnom
-            qstar(1)  = -utau*thstar(1)
-         endif
+      endif
+      if(isfc .eq. 0) then
+         tsfcc(1) = t1xy(1) + qstar(1)*dnom/utau
+      endif
+      t10xy(1) = t1xy(1) - tsfcc(1)
+      thstar(1) = t10xy(1)/dnom
+      if(isfc .eq. 1) qstar(1) = -utau*thstar(1)
+      if(ibuoy .ne. 0 .and. batagk*qstar(1) .ne. 0.0) then
          amonin = -utau**3/(batagk*qstar(1))
          zeta   = z1/amonin
       endif
@@ -1509,24 +1495,13 @@ c
          go to 9999
       endif
 c
-c ---------- examples of two other scalars
-c
-c     c
-c     c **** get flux of b scalar, specified surface value
-c     c
-c           dnom      = (zody-psis)*vk74in
-c           thstar(2) = (t1xy(2)-tsfcc(2))/dnom
-c           qstar(2)  = -thstar(2)*utau
-c           t10xy(2)  = thstar(2)*dnom
-c           aut3m(2)  =  qstar(2)
-c
-c **** get surface value of c scalar, specified surface flux
-c
-c     dnom      = (zody-psis)*vk74in
-c     thstar(2) = -qstar(2)/utau
-c     tsfcc(2)  = t1xy(2) - dnom*thstar(2)
-c     t10xy(2)  = thstar(2)*dnom
-c     aut3m(2)  = qstar(2)
+c Saturated surface humidity uses the same transfer resistance.
+      tsfcc(iqv) = saturation_specific_humidity(tsfcc(1),
+     +                                          surface_pressure)
+      t10xy(iqv) = t1xy(iqv)-tsfcc(iqv)
+      thstar(iqv) = t10xy(iqv)/dnom
+      qstar(iqv) = -utau*thstar(iqv)
+      aut3m(iqv) = qstar(iqv)
 c
       zol = zeta
       hol = zol*zi/z1
@@ -1712,8 +1687,10 @@ c
       use fields
       use con_data
       use con_stats
+      use moisture, only: saturation_specific_humidity
 c
       real u_level1(nnx,iys:iye,2+nscl)
+      real first_level(nscl), surface_values(nscl), fluxes(nscl)
 c
 c     u_level1(.,.,1) = u
 c     u_level1(.,.,2) = v
@@ -1741,6 +1718,22 @@ c    +        ' v(jxs) = ',e15.6,' v(jxe) = ',e15.6)
 c
       do iy=iys,iye
       do ix=mxs,mxe
+c
+c Use the general wall solve for SST and neutral conditions.
+      if(isfc .eq. 1 .or. batagk*qstar(1) .eq. 0.0) then
+         first_level = u_level1(ix,iy,3:2+nscl)
+         surface_values = t_grnd(ix,iy,:)
+         fluxes = qstar
+         windm = max(0.00001,sqrt(sum(u_level1(ix,iy,1:2)**2)))
+         call mo(ibuoy,isfc,ismlt,vk,batag,zody,z1,windm,utau,
+     +           nscl,first_level,surface_values,fluxes,
+     +           zol,cd,ch,amonin)
+         t_grnd(ix,iy,:) = surface_values
+         taut3m(ix,iy,:) = fluxes
+         tau13m(ix,iy) = -utau**2*u_level1(ix,iy,1)/windm
+         tau23m(ix,iy) = -utau**2*u_level1(ix,iy,2)/windm
+         cycle
+      endif
 c
 c ----------------- first guess for utau
 c
@@ -1815,14 +1808,12 @@ c
       tau23m(ix,iy)   = -utau2*sin(thta)*sign(1.,u_level1(ix,iy,2))
       taut3m(ix,iy,1) = qstar(1)
 c
-c **** get surface value of c scalar, specified surface flux
-c
-c     dnom      = (zody-psis)*vk74in
-c     thstar(2) = -qstar(2)/utau
-c     tsfcc(2)  = u_level1(ix,iy,4) - dnom*thstar(2)
-c     t_grnd(ix,iy,2)  = u_level1(ix,iy,4) - dnom*thstar(2)
-c     t10xy(2)  = thstar(2)*dnom
-c     taut3m(ix,iy,2)  = qstar(2)
+c Diagnose the vapor flux from saturation at the local wall temperature.
+      t_grnd(ix,iy,iqv) = saturation_specific_humidity(
+     +                             t_grnd(ix,iy,1),surface_pressure)
+      dnom = (zody-psis)*vk74in
+      taut3m(ix,iy,iqv) = utau*(t_grnd(ix,iy,iqv) -
+     +                               u_level1(ix,iy,2+iqv))/dnom
 c
 c
 c ------- end of x-y loops

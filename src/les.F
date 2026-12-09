@@ -148,10 +148,13 @@ c ---------- choose routine for getting initial guess
 c
          if(len_trim(path_ran) .gt. 0) then
             call initialize_from_volume
-         elseif(iocean .eq. 1) then
-            call randoc
          else
-            call random
+            if(iocean .eq. 1) then
+               call randoc
+            else
+               call random
+            endif
+            call initialize_humidity
          endif
          call get_max
       else
@@ -184,19 +187,17 @@ c
           ivis = 0
       endif
 c
-c --------------- turn on strong heating to start run
+c --------------- choose heat flux for flux-mode spin-up
 c
-      if(it <= spinup_heat_steps) then
-         wtsfc(1) = spinup_heat_flux
-      else
-         wtsfc(1) = heat_flux
+      if(isfc .eq. 0) then
+         if(it <= spinup_heat_steps) then
+            qstar(1) = spinup_heat_flux
+         else
+            qstar(1) = heat_flux
+         endif
+         wtsfc(1) = qstar(1)
+         t3tbc(:,:,1) = qstar(1)
       endif
-      qstar(1) = wtsfc(1)
-      do j=iys,iye
-      do i=1,nnx
-         t3tbc(i,j,1) = wtsfc(1)
-      enddo
-      enddo
 c
 c ---------------- 3 stage runge-kutta time stepping
 c

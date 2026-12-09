@@ -14,6 +14,9 @@ c ----------------------------------------------------------------------
       real :: itape = 100.0, ihst = 0.5, iviz = 2.5,
      +        checkpoint_start_time = 0.0, history_start_time = 0.0,
      +        viz_start_time = 0.0
+      real :: initial_specific_humidity = 0.015,
+     +        free_atmosphere_humidity_gradient = -3.0e-6,
+     +        surface_pressure = 101325.0
       real :: domain_x = 3000.0, domain_y = 3000.0,
      +        domain_z = 1500.0, first_face_height = 1.0,
      +        initial_boundary_layer_height = 400.0,
@@ -30,7 +33,7 @@ c ----------------------------------------------------------------------
 c
 c -------- number of vars, size of problem in (x,y,z), max size, max processors
 c
-         integer, parameter :: nscl = 1, nvar = (4+nscl)
+         integer, parameter :: iqv = 2, nscl = 2, nvar = (4+nscl)
          integer, parameter :: nxg1  = 512, nyg1  = 512, nzg1  = 512
          integer, parameter :: maxnx = 512, maxny = 512, maxnz = 512
       integer :: viz_i(maxnx) = 0, viz_j(maxny) = 0,
@@ -122,6 +125,59 @@ c ----------------------------------------------------------------------
      +              is_s, is_e, iz_s, iz_e,
      +              i2x_s, i2x_e
       end module pars
+c ----------------------------------------------------------------------
+      module moisture
+      implicit none
+      private
+      public :: saturation_specific_humidity, rh,
+     +          humidity_reference_state, dry_air_heat_capacity
+      real, parameter :: dry_air_gas_constant = 287.05,
+     +                   dry_air_heat_capacity = 1000.0,
+     +                   molecular_weight_ratio = 0.622
+      contains
+
+      pure real function saturation_vapor_pressure(temperature)
+      real, intent(in) :: temperature
+      real :: celsius
+
+c Modified Magnus fit used by the original wavy solver, in Pa.
+      celsius = temperature - 273.15
+      saturation_vapor_pressure = 610.94 *
+     +                  exp(17.6257*celsius/(243.04+celsius))
+      end function saturation_vapor_pressure
+
+      pure real function saturation_specific_humidity(temperature,
+     +                                                  pressure)
+      real, intent(in) :: temperature, pressure
+      real :: vapor_pressure
+
+      vapor_pressure = saturation_vapor_pressure(temperature)
+      saturation_specific_humidity = molecular_weight_ratio *
+     +   vapor_pressure / (pressure -
+     +   (1.0-molecular_weight_ratio)*vapor_pressure)
+      end function saturation_specific_humidity
+
+      pure subroutine humidity_reference_state(height,surface_pressure,
+     +        gravity,reference_temperature,pressure,exner_factor)
+      real, intent(in) :: height,surface_pressure,gravity,
+     +                    reference_temperature
+      real, intent(out) :: pressure,exner_factor
+
+      pressure = surface_pressure *
+     +         exp(-gravity*height/(dry_air_gas_constant *
+     +                              reference_temperature))
+      exner_factor = (pressure/surface_pressure)**
+     +               (dry_air_gas_constant/dry_air_heat_capacity)
+      end subroutine humidity_reference_state
+
+      pure real function rh(qv,temperature,pressure)
+      real, intent(in) :: qv, temperature, pressure
+
+      rh = 100.0 * pressure*qv /
+     +   ((molecular_weight_ratio + (1.0-molecular_weight_ratio)*qv)*
+     +    saturation_vapor_pressure(temperature))
+      end function rh
+      end module moisture
 c ----------------------------------------------------------------------
       module wavy_pars
 c
@@ -378,7 +434,8 @@ c ----------------------------------------------------------------------
         end type con_s
         type(con_s), target :: c_s
 c       Lower-face diagnostics are computed each output step.
-        real :: uwsb_surface, vwsb_surface, wtsb_surface
+        real :: uwsb_surface, vwsb_surface, wtsb_surface(nscl),
+     +          rhxym(maxnz)
         real, pointer ::
      +           wwsb(:), engz(:), engsbz(:),
      +           englez(:), uxym(:), vxym(:), wxym(:), pm(:),

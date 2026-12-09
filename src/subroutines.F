@@ -1020,7 +1020,7 @@ c
       integer istatus(mpi_status_size)
 c
       parameter(js = 7, ns = 3, nstat = js + ns*nscl)
-      real stat(1:nnz,nstat), surface_flux(3)
+      real stat(1:nnz,nstat), surface_flux(2+nscl)
 c
 c ------ temp arrays to hold rhs from step n-1 and
 c        field variables from step n
@@ -1075,11 +1075,11 @@ c
          surface_flux = 0.0
          if(izs .eq. 1) surface_flux =
      +                  [uwsb_surface,vwsb_surface,wtsb_surface]
-         call mpi_sum_z(surface_flux,i_root,myid,3,0)
+         call mpi_sum_z(surface_flux,i_root,myid,2+nscl,0)
          if(l_root) then
             uwsb_surface = surface_flux(1)
             vwsb_surface = surface_flux(2)
-            wtsb_surface = surface_flux(3)
+            wtsb_surface = surface_flux(3:2+nscl)
          endif
       endif
 c
@@ -2356,8 +2356,8 @@ c
 c -------- save SGS fluxes for printout, gather sums on exit
 c
          if(istep .eq. 1) then
-            if(mhis .and. k .eq. 1 .and. iscl .eq. 1)
-     +         wtsb_surface = -sum(tflx(:,:,3,1))*fnxy
+            if(mhis .and. k .eq. 1)
+     +         wtsb_surface(iscl) = -sum(tflx(:,:,3,1))*fnxy
             wtsb(k,iscl) = 0.0
             do j=iys,iye
             do i=1,nnx
@@ -5518,13 +5518,13 @@ c
       use fields
       use con_data
       use con_stats
+      use moisture, only: dry_air_heat_capacity
 c
       pi   = 4.0*atan(1.0)
       pi2  = 2.0*pi
       grav = gravity
       t00 = reference_temperature
-      cp = 1.e3
-      gcp = grav/cp
+      gcp = grav/dry_air_heat_capacity
       batag = grav/t00
       if(ibuoy .eq. 0) batag = 0.0
       fcor = coriolis
@@ -5532,6 +5532,9 @@ c
       wtsfc(1) = heat_flux
       qstar(1) = heat_flux
       dtdzf(1) = free_atmosphere_gradient
+      wtsfc(iqv) = 0.0
+      qstar(iqv) = 0.0
+      dtdzf(iqv) = free_atmosphere_humidity_gradient
       dtjump = 0.0
       divgls = 0.0
       ugcont = geostrophic_u
@@ -7066,6 +7069,26 @@ c
       return
       end
 
+      subroutine initialize_humidity
+      use pars, only: nnx,nnz,izs,ize,iqv,domain_z,
+     +                initial_boundary_layer_height,
+     +                initial_specific_humidity,
+     +                free_atmosphere_humidity_gradient
+      use fields, only: t,r4
+      use con_stats, only: zz
+      implicit none
+      integer :: k
+      real :: height
+
+      do k=izs-2,ize+2
+         height = min(domain_z,zz(min(nnz,max(1,k))))
+         t(1:nnx,:,iqv,k) = initial_specific_humidity +
+     +      free_atmosphere_humidity_gradient *
+     +      max(0.0,height - initial_boundary_layer_height)
+      enddo
+      r4(:,:,iqv,:) = 0.0
+      end
+
       subroutine random_wt
 c
 c ----------- random conditions for a wind tunnel flow
@@ -7947,6 +7970,7 @@ c
       use fields
       use con_data
       use con_stats
+      use moisture, only: rh,humidity_reference_state
       include 'mpif.h'
       integer istatus(mpi_status_size)
 c
@@ -7954,8 +7978,9 @@ c ------- indices for indexing array stat(.,.)
 c         js = number of non-scalar stats
 c         ns = number of scalar stats
 c
-      parameter(js = 17, ns = 6, nstat = js + ns*nscl)
+      parameter(js = 18, ns = 6, nstat = js + ns*nscl)
       real stat(1:nnz,nstat), buf(4)
+      real :: level_pressure, exner_factor
 c
 c -------- stat(.,1) = u*u = ups
 c          stat(.,2) = v*v = vps
@@ -7974,6 +7999,7 @@ c          stat(.,14) = form drag in y direction at zu
 c          stat(.,15) = x form drag at zw correlated with surface [p(z)*z_xi(1)]
 c          stat(.,16) = y form drag at zw correlated with surface [p(z)*z_eta(1)]
 c          stat(.,17) = resolved w*w_f flux at zw = wwle
+c          stat(.,18) = relative humidity at zu
 c          stat(.,m1) = resolved scalar flux w_ft at zw = wtle
 c          stat(.,m2) = resolved scalar flux u_ft at zu = utle
 c          stat(.,m3) = resolved scalar flux v_ft at zu = vtle
@@ -8070,6 +8096,18 @@ c
       enddo
       enddo
 c
+c ----- RH from local q and temperature at reference-level pressure.
+      if(mhis) then
+         call humidity_reference_state(zz(k),surface_pressure,grav,t00,
+     +                                level_pressure,exner_factor)
+         do j=iys,iye
+         do i=1,nnx
+            stat(k,18) = stat(k,18) + rh(t(i,j,iqv,k),
+     +                       t(i,j,1,k)*exner_factor,level_pressure)
+         enddo
+         enddo
+      endif
+c
 c ------------ get scalar resolved fluxes and variances
 c
       do l=1,nscl
@@ -8163,6 +8201,7 @@ c
       drg_zs_x(k) =  stat(k,15)*fnxy
       drg_zs_y(k) =  stat(k,16)*fnxy
       wwle(k)     =  stat(k,17)*fnxy
+      if(mhis) rhxym(k) = stat(k,18)*fnxy
 c
 c ------------ get scalar resolved fluxes and variances
 c

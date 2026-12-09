@@ -18,6 +18,8 @@
      +                 first_face_height,initial_boundary_layer_height,
      +                 roughness,gravity,reference_temperature,
      +                 surface_temperature,free_atmosphere_gradient,
+     +                 initial_specific_humidity,surface_pressure,
+     +                 free_atmosphere_humidity_gradient,
      +                 geostrophic_u,geostrophic_v,coriolis,dpdx_con,
      +                 heat_flux,spinup_heat_flux,spinup_heat_steps
       namelist /wave_params/ i_move_step,i_spec,i_dir,wave_seed,
@@ -90,6 +92,17 @@
      +   call input_error('Domain and physical scales must be positive')
       if(first_face_height .ge. domain_z)
      +   call input_error('first_face_height must be below domain_z')
+      if(isfc .ne. 0 .and. isfc .ne. 1)
+     +   call input_error('isfc must be 0 (heat flux) or 1 (SST)')
+      if(surface_temperature .le. 0.0 .or.
+     +   surface_pressure .le. 0.0)
+     +   call input_error('Surface temperature and pressure must be >0')
+      if(iti .eq. 0 .and. len_trim(path_ran) .eq. 0) then
+         call check_initial_humidity(initial_specific_humidity)
+         call check_initial_humidity(initial_specific_humidity +
+     +        free_atmosphere_humidity_gradient *
+     +        max(0.0, domain_z - initial_boundary_layer_height))
+      endif
       if(iflat .ne. 0 .and. iflat .ne. 2)
      +   call input_error('ze7 supports iflat=0 or iflat=2')
       if(i_move_step .ge. 0 .and.
@@ -129,6 +142,12 @@ c Use the original plane locations when no selections were supplied.
   900 call input_error(trim(input_path)//' &'//trim(input_group)
      +                 //': '//trim(message))
       contains
+      subroutine check_initial_humidity(qv)
+      real, intent(in) :: qv
+      if(qv .lt. 0.0 .or. qv .ge. 1.0)
+     +   call input_error('Initial specific humidity must be in [0,1)')
+      end subroutine check_initial_humidity
+
       subroutine input_error(detail)
       character(len=*), intent(in) :: detail
       write(*,*) trim(detail)
@@ -509,9 +528,12 @@ c The native volume stores nvar+4 MPI_REAL8 values at each cell.
       if(ierr .ne. mpi_success) go to 9992
       expected_bytes = int(nvar+4,mpi_offset_kind)*nnx*nny*nnz*8
       if(file_bytes .ne. expected_bytes) then
-         if(l_root) write(*,*) 'Unexpected volume size for ',
-     +       trim(volume_path), ': ',file_bytes,' expected ',
-     +       expected_bytes,' bytes'
+         if(l_root) then
+            write(*,*) 'Incompatible ze7 volume: ',trim(volume_path)
+            write(*,*) 'Expected ',nscl,' scalars on grid ',nnx,nny,nnz
+            write(*,*) 'Expected bytes: ',expected_bytes,
+     +                 '; found: ',file_bytes
+         endif
          call mpi_abort(mpi_comm_world,1,ierr)
       endif
 c
@@ -572,11 +594,13 @@ c
 
       subroutine read_res
       use pars
+      use fields, only: r4
       use con_data
       use con_stats
       include 'mpif.h'
 
       call read_volume(path_res,.true.)
+      r4 = 0.0
 c
 c ------------ every mpi process reads constant file
 c

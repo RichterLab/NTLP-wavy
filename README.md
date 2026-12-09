@@ -31,7 +31,8 @@ count must be a multiple of `ncpu_s`, and the slabs must divide the vertical
 grid evenly. The mesh is built at Peter's 512 × 512 × 512 size.
 
 For a wave ramp from flat turbulence, set `path_ran` to a flat ze7 volume
-generated on the same grid and domain. Set `iti = 0`, `itn = 0`,
+generated with temperature and humidity on the same grid and domain.
+Set `iti = 0`, `itn = 0`,
 `path_res = ''`, `iflat = 2`, and `i_move_step = 1`. The solver loads the
 flow fields and starts the clock at zero using the geometry and forcing in
 `params.in`. Set `path_seed` to a fresh output directory for histories,
@@ -45,6 +46,32 @@ a fresh output directory. For a full checkpoint restart, clear `path_ran`,
 set `path_res` to the volume, and set `iti` and `itn` to the saved step and
 checkpoint number. The full restart also reads the `.con` companion. Keep
 the wave-start step and seed when continuing an existing wavy run.
+
+## Humidity and surface exchange
+
+The second transported scalar is specific humidity in kg/kg. For a flat
+start, `initial_specific_humidity` sets the value below
+`initial_boundary_layer_height`. Above that height the initial profile
+uses `free_atmosphere_humidity_gradient` in (kg/kg)/m. Set
+`surface_pressure` in Pa for saturation and the reference-pressure RH
+diagnostic. The standard `iradup = 0` lid extrapolates the horizontal-mean
+gradient from the top two interior levels separately for each scalar.
+
+In `&computational_params`, `isfc = 0` prescribes the heat flux and the wall
+model diagnoses the wall temperature. `isfc = 1` prescribes
+`surface_temperature` from `&physical_params` in K and the wall model
+diagnoses the heat flux. The spin-up heat flux applies in flux mode. In
+both modes, the wall model computes vapor flux from saturation at the
+resulting local wall temperature. Humidity is transported as a passive
+scalar, and the buoyancy and stability terms use potential temperature.
+
+The solver requires two-scalar volumes for `path_ran` and `path_res`.
+Generate a new flat spin-up volume with this solver before the wave ramp.
+Use new output directories for the two runs. Humidity diagnostics in
+`history.nc` include specific humidity, relative humidity, and vapor flux
+profiles, plus `qsfc` and `wqsfc`. The relative humidity profile is `rh`.
+`viz.nc` includes `qv` and `rh` slices for each selected orientation. Both files use
+the same reference-pressure calculation for relative humidity in percent.
 
 ## Output cadence
 
