@@ -903,7 +903,7 @@ c     xkmax  = dzu(izp1)*dzu(izp1)/(5.0*dt)
       else
          call suft(it)
       endif
-      if(qstar(1) .eq. 0.) then
+      if(zol .eq. 0.0) then
          zeta = 0.0
       else
          zeta = abs(z(1))/amonin
@@ -1019,7 +1019,7 @@ c
       include 'mpif.h'
       integer istatus(mpi_status_size)
 c
-      parameter(js = 7, ns = 3, nstat = js + ns*nscl)
+      parameter(js = 8, ns = 3, nstat = js + ns*nscl)
       real stat(1:nnz,nstat), surface_flux(2+nscl)
 c
 c ------ temp arrays to hold rhs from step n-1 and
@@ -1101,6 +1101,7 @@ c
            stat(k,5) = triz(k)
            stat(k,6) = shrz(k)
            stat(k,7) = t_diss(k)
+           stat(k,8) = buyz(k)
         enddo
         m1 = js
         m2 = js + nscl
@@ -1130,7 +1131,7 @@ c
            enddo
         enddo
         do k=1,nnz
-           buyz(k) = batag*wtsb(k,1)
+           buyz(k) = batag*wtsb(k,1) + stat(k,8)
         enddo
 c
 c -------- end if block
@@ -1338,6 +1339,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: buoyancy_temperature
 c
       real fntd(nnx,iys:iye,izs:ize)
       real fnt1(nnx,iys:iye), fnt2(nnx,iys:iye), fnt3(nnx,iys:iye)
@@ -1388,7 +1390,8 @@ c
 c
 c ----------- boussinesq approximation for buoyancy (no hydro static piece)
 c
-         w_buy = batag*(t(i,j,1,k) - t00)
+         w_buy = batag*(buoyancy_temperature(t(i,j,1,k),
+     +                                      t(i,j,iqv,k)) - t00)
 c
 c ------------ coriolis, vertical and horizontal components
 c
@@ -2171,11 +2174,13 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: virtual_temperature_increment
 c
       real fnt1(nnx,iys:iye), fntd(nnx,iys:iye,izs:ize)
       real tx(nnx,iys:iye,izs-1:ize+1), ty(nnx,iys:iye,izs-1:ize+1)
       real flux_u(nnx,iys:iye), flux_l(nnx,iys:iye)
       real tflx(nnx,iys:iye,3,2), scl_g(nnx,iys:iye,3)
+      logical :: save_sgs_buoyancy
 c
 c --------- set sign for ocean simulations that use monotone
 c
@@ -2318,6 +2323,8 @@ c
       do k=izs,ize
          kp1 = k + 1
          km1 = k - 1
+         save_sgs_buoyancy = istep .eq. 1 .and. iscl .eq. 1
+         if(save_sgs_buoyancy) buyz(k) = 0.0
          do n=1,3
          do j=iys,iye
          do i=1,nnx
@@ -2352,6 +2359,24 @@ c
      +                       (tflx_up - tflx_lo)*dzw_i(k)
          enddo
          enddo
+c
+c Add the SGS flux of the virtual-temperature increment at this face.
+         if(save_sgs_buoyancy .and. ibuoy_moist .eq. 1 .and.
+     +      ibuoy .ne. 0) then
+            do j=iys,iye
+            do i=1,nnx
+               qtheta_up = virtual_temperature_increment(
+     +                                  t(i,j,1,kp1),t(i,j,iqv,kp1))
+               qtheta_lo = virtual_temperature_increment(
+     +                                  t(i,j,1,k),t(i,j,iqv,k))
+               gm_z = weit(k)*gm(i,j,kp1,4) + weitm(k)*gm(i,j,k,4)
+               fac = weit(k)*vis_s(i,j,kp1) + weitm(k)*vis_s(i,j,k)
+               buyz(k) = buyz(k) -
+     +                   fac*(qtheta_up-qtheta_lo)*dzu_i(kp1)*gm_z
+            enddo
+            enddo
+            buyz(k) = batag*buyz(k)*fnxy
+         endif
 c
 c -------- save SGS fluxes for printout, gather sums on exit
 c
@@ -2619,6 +2644,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: buoyancy_temperature
 c
       real ex(nnx,iys:iye,izs-1:ize+1), ey(nnx,iys:iye,izs-1:ize+1)
       real fnt1(nnx,iys:iye), fntd(nnx,iys:iye,izs:ize)
@@ -2666,8 +2692,13 @@ c
          do j=iys,iye
          do i=1,nnx
             alk(i,j) = dslk*rj3(i,j)
-            tup  = w1*t(i,j,1,kp1) + w1m*t(i,j,1,k)
-            tlo  = w2*t(i,j,1,k) + w2m*t(i,j,1,km1)
+            theta_c = buoyancy_temperature(t(i,j,1,k),t(i,j,iqv,k))
+            theta_u = buoyancy_temperature(t(i,j,1,kp1),
+     +                                     t(i,j,iqv,kp1))
+            theta_l = buoyancy_temperature(t(i,j,1,km1),
+     +                                     t(i,j,iqv,km1))
+            tup  = w1*theta_u + w1m*theta_c
+            tlo  = w2*theta_c + w2m*theta_l
             stab = gm(i,j,k,4)*batag*(tup - tlo)*dzw_i(k)
             if(stab .gt. stabmin) then
               als = stab_c*sqrt(e(i,j,k)/stab)
@@ -2915,15 +2946,23 @@ c
          do j=iys,iye
          do i=1,nnx
             fac   = weit(k)*vis_s(i,j,kp1) + weitm(k)*vis_s(i,j,k)
-            tzet  = (t(i,j,1,kp1) - t(i,j,1,k))*dzu_i(kp1)
+            theta_c = buoyancy_temperature(t(i,j,1,k),t(i,j,iqv,k))
+            theta_u = buoyancy_temperature(t(i,j,1,kp1),
+     +                                     t(i,j,iqv,kp1))
+            tzet = (theta_u - theta_c)*dzu_i(kp1)
             r5(i,j,k) = r5(i,j,k) - fac*tzet*batag*gm(i,j,k,1)
          enddo
          enddo
       else
          do j=iys,iye
          do i=1,nnx
-            tup   = weit(k)*t(i,j,1,kp1) + weitm(k)*t(i,j,1,k)
-            tlo   = weit(km1)*t(i,j,1,k) + weitm(km1)*t(i,j,1,km1)
+            theta_c = buoyancy_temperature(t(i,j,1,k),t(i,j,iqv,k))
+            theta_u = buoyancy_temperature(t(i,j,1,kp1),
+     +                                     t(i,j,iqv,kp1))
+            theta_l = buoyancy_temperature(t(i,j,1,km1),
+     +                                     t(i,j,iqv,km1))
+            tup = weit(k)*theta_u + weitm(k)*theta_c
+            tlo = weit(km1)*theta_c + weitm(km1)*theta_l
             tzet  = (tup - tlo)*dzw_i(k)
             r5(i,j,k) = r5(i,j,k) - vis_s(i,j,k)*tzet*batag*gm(i,j,k,1)
          enddo
@@ -7970,7 +8009,8 @@ c
       use fields
       use con_data
       use con_stats
-      use moisture, only: rh,humidity_reference_state
+      use moisture, only: rh,humidity_reference_state,
+     +                    virtual_temperature_increment
       include 'mpif.h'
       integer istatus(mpi_status_size)
 c
@@ -7978,7 +8018,7 @@ c ------- indices for indexing array stat(.,.)
 c         js = number of non-scalar stats
 c         ns = number of scalar stats
 c
-      parameter(js = 18, ns = 6, nstat = js + ns*nscl)
+      parameter(js = 21, ns = 6, nstat = js + ns*nscl)
       real stat(1:nnz,nstat), buf(4)
       real :: level_pressure, exner_factor
 c
@@ -8000,6 +8040,9 @@ c          stat(.,15) = x form drag at zw correlated with surface [p(z)*z_xi(1)]
 c          stat(.,16) = y form drag at zw correlated with surface [p(z)*z_eta(1)]
 c          stat(.,17) = resolved w*w_f flux at zw = wwle
 c          stat(.,18) = relative humidity at zu
+c          stat(.,19) = flux of virtual-temperature increment
+c          stat(.,20) = face velocity, for removing mean transport
+c          stat(.,21) = virtual-temperature increment at the face
 c          stat(.,m1) = resolved scalar flux w_ft at zw = wtle
 c          stat(.,m2) = resolved scalar flux u_ft at zu = utle
 c          stat(.,m3) = resolved scalar flux v_ft at zu = vtle
@@ -8104,6 +8147,35 @@ c ----- RH from local q and temperature at reference-level pressure.
          do i=1,nnx
             stat(k,18) = stat(k,18) + rh(t(i,j,iqv,k),
      +                       t(i,j,1,k)*exner_factor,level_pressure)
+         enddo
+         enddo
+      endif
+c
+c ----- Resolved vapor buoyancy flux at the same faces as wtle.
+      if(ibuoy_moist .eq. 1 .and. ibuoy .ne. 0) then
+         do j=iys,iye
+         do i=1,nnx
+            qtheta_c = virtual_temperature_increment(
+     +                                  t(i,j,1,k),t(i,j,iqv,k))
+            qtheta_u = virtual_temperature_increment(
+     +                                  t(i,j,1,kp1),t(i,j,iqv,kp1))
+            wflx = wf(i,j,k)
+            if(iupwnd .ne. 1 .or. k .eq. nnz) then
+               qtheta_face = 0.5*(qtheta_c + qtheta_u)
+            elseif(sgn*wflx .ge. 0.0) then
+               qtheta_l = virtual_temperature_increment(
+     +                                  t(i,j,1,km1),t(i,j,iqv,km1))
+               qtheta_face = qtheta_c +
+     +                       rlim(qtheta_u,qtheta_c,qtheta_l)
+            else
+               qtheta_uu = virtual_temperature_increment(
+     +                                  t(i,j,1,kp2),t(i,j,iqv,kp2))
+               qtheta_face = qtheta_u +
+     +                       rlim(qtheta_c,qtheta_u,qtheta_uu)
+            endif
+            stat(k,19) = stat(k,19) + wflx*qtheta_face
+            stat(k,20) = stat(k,20) + wflx
+            stat(k,21) = stat(k,21) + qtheta_face
          enddo
          enddo
       endif
@@ -8214,6 +8286,8 @@ c
          wctle(k,l)  = stat(k,m6+l)*fnxy
          wt_tot(k,l) = wtle(k,l) + wtsb(k,l)
       enddo
+      t_buoy(k) = batag*(wtle(k,1) +
+     +            fnxy*(stat(k,19) - fnxy*stat(k,20)*stat(k,21)))
       enddo
 c
 c ---------- drag at first zu grid point
@@ -8300,7 +8374,6 @@ c
          t_tran(k)  = t_wq(k) + t_wp(k) + t_tau(k)
          t_rprod(k) = -(dudz*uwle(k) + dvdz*vwle(k))
          t_sprod(k) =  (dudz*uwsb(k) + dvdz*vwsb(k))
-         t_buoy(k)  =  batag*wtle(k,1)
 c
       enddo
 c

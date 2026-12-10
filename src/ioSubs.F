@@ -12,6 +12,7 @@
       namelist /io_params/ case_inp,path_seed,path_res,path_ran
       namelist /computational_params/ ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
+     +                 ibuoy_moist,
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
      +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
       namelist /physical_params/ domain_x,domain_y,domain_z,
@@ -99,6 +100,8 @@
      +   call input_error('first_face_height must be below domain_z')
       if(isfc .ne. 0 .and. isfc .ne. 1)
      +   call input_error('isfc must be 0 (heat flux) or 1 (SST)')
+      if(ibuoy_moist .ne. 0 .and. ibuoy_moist .ne. 1)
+     +   call input_error('ibuoy_moist must be 0 or 1')
       if(surface_temperature .le. 0.0 .or.
      +   surface_pressure .le. 0.0)
      +   call input_error('Surface temperature and pressure must be >0')
@@ -612,6 +615,10 @@ c
       rewind(nvelc)
       read(nvelc,err=9993) c_c, c_s, case
       close(nvelc)
+c Reapply the runtime buoyancy flag to the restored reference state.
+      batag = grav/t00
+      if(ibuoy .eq. 0) batag = 0.0
+      batagk = batag*vk
 c
       if(l_root) write(6,4001) case
  4001 format(' 4001, SR. RESTART: case from restart = ',a3)

@@ -11,6 +11,7 @@ c ----------------------------------------------------------------------
      +           i_fft = 1, i_dir = 1, i_sponge = 1,
      +           wave_seed = 1, wave_cutoff_divisor = 3
       integer, parameter :: iocean = 0, i3d_surf = 1, k8 = 8
+      integer :: ibuoy_moist = 1
       real :: tmax = 0.0, itape = 100.0, ihst = 0.5, iviz = 2.5,
      +        checkpoint_start_time = 0.0, history_start_time = 0.0,
      +        viz_start_time = 0.0
@@ -127,14 +128,43 @@ c ----------------------------------------------------------------------
       end module pars
 c ----------------------------------------------------------------------
       module moisture
+      use pars, only: ibuoy_moist
       implicit none
       private
       public :: saturation_specific_humidity, rh,
-     +          humidity_reference_state, dry_air_heat_capacity
+     +          humidity_reference_state, dry_air_heat_capacity,
+     +          buoyancy_temperature, virtual_temperature_increment,
+     +          buoyancy_scalar_flux
       real, parameter :: dry_air_gas_constant = 287.05,
      +                   dry_air_heat_capacity = 1000.0,
-     +                   molecular_weight_ratio = 0.622
+     +                   molecular_weight_ratio = 0.622,
+     +                   vapor_buoyancy_factor =
+     +                     1.0/molecular_weight_ratio - 1.0
       contains
+
+      pure elemental real function virtual_temperature_increment(
+     +                                                     theta,qv)
+      real, intent(in) :: theta,qv
+      virtual_temperature_increment = 0.0
+      if(ibuoy_moist .eq. 1) virtual_temperature_increment =
+     +                                  vapor_buoyancy_factor*theta*qv
+      end function virtual_temperature_increment
+
+      pure elemental real function buoyancy_temperature(theta,qv)
+      real, intent(in) :: theta,qv
+      buoyancy_temperature = theta +
+     +                       virtual_temperature_increment(theta,qv)
+      end function buoyancy_temperature
+
+      pure real function buoyancy_scalar_flux(heat_flux,vapor_flux,
+     +                                        theta_mid,qv_mid)
+      real, intent(in) :: heat_flux,vapor_flux,theta_mid,qv_mid
+c With a shared resistance, the product rule is exact at the midpoint.
+      buoyancy_scalar_flux = heat_flux
+      if(ibuoy_moist .eq. 1) buoyancy_scalar_flux = heat_flux +
+     +         vapor_buoyancy_factor*(qv_mid*heat_flux +
+     +                                theta_mid*vapor_flux)
+      end function buoyancy_scalar_flux
 
       pure real function saturation_vapor_pressure(temperature)
       real, intent(in) :: temperature

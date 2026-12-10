@@ -433,6 +433,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: buoyancy_scalar_flux
       include 'mpif.h'
 c
 c ------- set the number of variables to pass and
@@ -643,7 +644,15 @@ c
             buf(6) = buf(6) + t33bc(i,j) +
      +               fac1*t13bc(i,j) + fac2*t23bc(i,j)
             buf(7) = buf(7) + ustar(i,j)**2
-            buf(8) = buf(8) + amol(i,j)
+            if(ibuoy_moist .eq. 1) then
+c The midpoint product rule is exact for the shared resistance.
+               theta_mid = 0.5*(t_grnd(i,j,1) + t(i,j,1,k))
+               qv_mid = 0.5*(t_grnd(i,j,iqv) + t(i,j,iqv,k))
+               buf(8) = buf(8) + batag*buoyancy_scalar_flux(
+     +            t3tbc(i,j,1),t3tbc(i,j,iqv),theta_mid,qv_mid)
+            else
+               buf(8) = buf(8) + amol(i,j)
+            endif
          enddo
          enddo
          do iscl=1,nscl
@@ -670,7 +679,15 @@ c
             wtsfc(iscl) = buf(8+iscl)*fnxy
             tsfcc(iscl) = buf(8+nscl+iscl)*fnxy
          enddo
-         if(ibuoy == 0 .or. wtsfc(1) == 0.) then
+         if(ibuoy_moist .eq. 1) then
+            buoyancy_flux = buf(8)*fnxy
+            amonin = 1000.0
+            zol = 0.0
+            if(ibuoy .ne. 0 .and. buoyancy_flux .ne. 0.0) then
+               amonin = -utau**3/(vk*buoyancy_flux)
+               zol = zz(1)/amonin
+            endif
+         elseif(ibuoy .eq. 0 .or. wtsfc(1) .eq. 0.0) then
             zol = 0.0
          else
             zol = zz(1)/amonin
@@ -927,103 +944,98 @@ c
       subroutine mo(ibuoy,isfc,ismlt,vk,batag,zody,zosdy,z1,
      +              wind,utau,nscl,t1xy,tsfcc,qstar,
      +              zeta,cd,ch,amonin)
-      use pars, only: iqv,surface_pressure
-      use moisture, only: saturation_specific_humidity
-c
-c ---------- routine to find surface fluxes and values
-c            using MO theory. Iterate for z/L
-c
-c            Gridpoints [mxs:mxe,iys:iye].
-c
-c    [assume:  z1 is constant, zody is constant, minimum wind ]
-c
-c            isfc = 1, then compute tstar and qstar given tsfcc
-c                 = 0,   "     "    tsfcc given qstar
-c
-c    can add more scalars using definition below
-c
-      parameter (iter_mo = 30, zeta_min = -6.0, zeta_max = 3.0)
-      parameter (wind_min = 0.00001)
-      real t1xy(nscl), tsfcc(nscl), qstar(nscl)
-c
-      if(ismlt .eq. 1) then
-          vk74in = 0.74/vk
-      else
-          vk74in = 1.0/vk
+      use pars, only: iqv,surface_pressure,ibuoy_moist
+      use moisture, only: saturation_specific_humidity,
+     +                    buoyancy_scalar_flux
+      implicit none
+      integer, intent(in) :: ibuoy,isfc,ismlt,nscl
+      real, intent(in) :: vk,batag,zody,zosdy,z1,wind,t1xy(nscl)
+      real, intent(inout) :: tsfcc(nscl),qstar(nscl)
+      real, intent(out) :: utau,zeta,cd,ch,amonin
+      integer, parameter :: iter_mo = 30
+      real, parameter :: zeta_min = -6.0, zeta_max = 3.0,
+     +                   wind_min = 0.00001
+      integer :: iter
+      real :: windm,vk74in,zeta_lo,zeta_hi,zeta_trial,residual
+      real :: wall_theta,wall_qv,heat_flux,buoyancy_flux,transfer,dtemp
+
+      windm = max(wind_min,wind)
+      vk74in = 1.0/vk
+      if(ismlt .eq. 1) vk74in = 0.74/vk
+      if(isfc .eq. 1) wall_qv =
+     +   saturation_specific_humidity(tsfcc(1),surface_pressure)
+
+      call wall_fluxes(0.0)
+      if(buoyancy_flux .ne. 0.0) then
+         zeta_lo = zeta_min
+         zeta_hi = zeta_max
+         do iter=1,iter_mo
+            zeta_trial = 0.5*(zeta_lo + zeta_hi)
+            call wall_fluxes(zeta_trial)
+            residual = zeta_trial + z1*vk*buoyancy_flux/utau**3
+            if(residual .lt. 0.0) then
+               zeta_lo = zeta_trial
+            else
+               zeta_hi = zeta_trial
+            endif
+         enddo
       endif
-      batagk = batag*vk
-c
-      windm = amax1(wind_min,wind)
-c
-c ---------- limits for zeta
-c
-      zeta_mn = zeta_min
-      zeta_mx = zeta_max
-      if(isfc .eq. 0) then
-         f_con = z1*batagk*qstar(1)/((windm*vk)**3)
-      else
-c        d_theta = vk74in*(tsfcc(1) - t1xy(1))
-c
-         d_theta = (tsfcc(1) - t1xy(1))/vk74in
-         f_con   = z1*batagk*d_theta/((windm*vk)**2)
-      endif
-c
-c --------- iteration for zeta
-c
-      do iter=1,iter_mo
-         zeta_a = 0.5*(zeta_mn + zeta_mx)
-         if(ismlt .eq. 1) then
-             call busngr(zeta_a,phim,phis,psim,psis)
-         else
-             call fzol(zeta_a,phim,phis,psim,psis)
-         endif
-         u_fac = (zody - psim)
-         if(isfc .eq. 0) then
-            f_new =  zeta_a + f_con*u_fac**3
-         else
-            t_fac = 1.0/amax1((zosdy - psis),0.01)
-            f_new =  zeta_a + f_con*u_fac*u_fac*t_fac
-         endif
-         if(f_new .lt. 0.0) then
-            zeta_mn = zeta_a
-         else
-            zeta_mx = zeta_a
-         endif
-      enddo
-c
-c --------- check if neutral surface layer
-c
+
       amonin = 1000.0
       zeta = 0.0
-      if(ibuoy .eq. 0 .or. f_con .eq. 0.0) then
-          utau     = windm*vk/zody
-          dnom     = zosdy*vk74in
-      else
-         dnom      = amax1((zosdy-psis),0.01)*vk74in
-         utau      = windm*vk/(zody-psim)
+      if(buoyancy_flux .ne. 0.0) then
+         amonin = -utau**3/(vk*buoyancy_flux)
+         zeta = z1/amonin
       endif
-      if(isfc .eq. 0) then
-         tsfcc(1) = t1xy(1) + qstar(1)*dnom/utau
-      else
-         qstar(1) = utau*(tsfcc(1)-t1xy(1))/dnom
-      endif
-      if(ibuoy .ne. 0 .and. batagk*qstar(1) .ne. 0.0) then
-         amonin = -utau**3/(batagk*qstar(1))
-         zeta   = z1/amonin
-      endif
+      tsfcc(1) = wall_theta
+      tsfcc(iqv) = saturation_specific_humidity(wall_theta,
+     +                                           surface_pressure)
+      qstar(1) = heat_flux
+      qstar(iqv) = transfer*(tsfcc(iqv)-t1xy(iqv))
       cd = utau**2/windm**2
       ch = 0.0
-      dnom_ch = windm*(tsfcc(1) - t1xy(1))
-      if(dnom_ch .ne. 0.) then
-        ch = qstar(1)/dnom_ch
+      dtemp = windm*(wall_theta-t1xy(1))
+      if(dtemp .ne. 0.0) ch = heat_flux/dtemp
+      contains
+
+      subroutine wall_fluxes(trial)
+      real, intent(in) :: trial
+      real :: phim,phis,psim,psis,dnom,vapor_flux,theta_mid,qv_mid
+
+      psim = 0.0
+      psis = 0.0
+      if(trial .ne. 0.0) then
+         if(ismlt .eq. 1) then
+            call busngr(trial,phim,phis,psim,psis)
+         else
+            call fzol(trial,phim,phis,psim,psis)
+         endif
       endif
-c
-c Saturation follows the wall temperature set or diagnosed above.
-      tsfcc(iqv) = saturation_specific_humidity(tsfcc(1),
-     +                                          surface_pressure)
-      qstar(iqv) = utau*(tsfcc(iqv)-t1xy(iqv))/dnom
-c
-      return
+      utau = windm*vk/(zody-psim)
+      dnom = zosdy*vk74in
+      if(trial .ne. 0.0) dnom = max(zosdy-psis,0.01)*vk74in
+      transfer = utau/dnom
+      if(isfc .eq. 0) then
+         heat_flux = qstar(1)
+         wall_theta = t1xy(1) + heat_flux/transfer
+      else
+         wall_theta = tsfcc(1)
+         heat_flux = transfer*(wall_theta-t1xy(1))
+      endif
+
+      buoyancy_flux = 0.0
+      if(ibuoy .eq. 0 .or. batag .eq. 0.0) return
+      buoyancy_flux = batag*heat_flux
+      if(ibuoy_moist .eq. 1) then
+         if(isfc .eq. 0) wall_qv = saturation_specific_humidity(
+     +                                wall_theta,surface_pressure)
+         vapor_flux = transfer*(wall_qv-t1xy(iqv))
+         theta_mid = 0.5*(wall_theta + t1xy(1))
+         qv_mid = 0.5*(wall_qv + t1xy(iqv))
+         buoyancy_flux = batag*buoyancy_scalar_flux(
+     +                   heat_flux,vapor_flux,theta_mid,qv_mid)
+      endif
+      end subroutine wall_fluxes
       end
 
       subroutine upper
@@ -1356,12 +1368,9 @@ c
       use fields
       use con_data
       use con_stats
-      use moisture, only: saturation_specific_humidity
       real buf(3+nscl)
       include 'mpif.h'
       integer istatus(mpi_status_size)
-c
-      parameter (iter_mo = 30, zeta_min = -6.0, zeta_max = 3.0)
 c
 c ---------- limiting value for wind
 c
@@ -1412,78 +1421,10 @@ c
       vsfc  = max(vsfc,ufree,0.00001)
       zosdy = alog(abs(z1/zos))
 c
-c ---------- limits for zeta
-c
-      zeta_mn = zeta_min
-      zeta_mx = zeta_max
-      if(isfc .eq. 0) then
-         f_con = z1*batag*vk*qstar(1)/((windm*vk)**3)
-      else
-         d_theta = vk74in*(tsfcc(1) - t1xy(1))
-         f_con   = z1*batag*vk*d_theta/((windm*vk)**2)
-      endif
-c
-c --------- iteration for zeta
-c
-      do iter=1,iter_mo
-         zeta_a = 0.5*(zeta_mn + zeta_mx)
-         if(ismlt .eq. 1) then
-             call busngr(zeta_a,phim,phis,psim,psis)
-         else
-             call fzol(zeta_a,phim,phis,psim,psis)
-         endif
-         u_fac = (zody - psim)
-         if(isfc .eq. 0) then
-            f_new =  zeta_a + f_con*u_fac**3
-         else
-            t_fac = 1.0/(zosdy - psis)
-            f_new =  zeta_a + f_con*u_fac*u_fac*t_fac
-         endif
-         if(f_new .lt. 0.0) then
-            zeta_mn = zeta_a
-         else
-            zeta_mx = zeta_a
-         endif
-c
-c ----------- iteration details
-c
-c        utau      = windm*vk/(zody-psim)
-c        write(nprt,1000) iter, zeta_a, utau, phim, psim
-c1000    format(' 1000 iter = ',i5,' zeta = ',e15.6,' u_* = ',e15.6,
-c    +          ' phim = ',e15.6,' psim = ',e15.6)
-      enddo
-c
-c --------- check if neutral surface layer
-c
-      amonin = 1000.0
-      zeta = 0.0
-      if(ibuoy .eq. 0 .or. f_con .eq. 0.0) then
-         utau = windm*vk/zody
-         dnom = zosdy*vk74in
-      else
-         utau = windm*vk/(zody-psim)
-         dnom = (zosdy-psis)*vk74in
-      endif
-      if(isfc .eq. 0) then
-         tsfcc(1) = t1xy(1) + qstar(1)*dnom/utau
-      endif
-      t10xy(1) = t1xy(1) - tsfcc(1)
-      thstar(1) = t10xy(1)/dnom
-      if(isfc .eq. 1) qstar(1) = -utau*thstar(1)
-      if(ibuoy .ne. 0 .and. batagk*qstar(1) .ne. 0.0) then
-         amonin = -utau**3/(batagk*qstar(1))
-         zeta   = z1/amonin
-      endif
-c
-c ------- surface details, for debug
-c
-c     write(nprt,2000) windm, utau, qstar(1), tsfcc(1), amonin, zeta,
-c    +              z1, batag, vk, batagk, zo
-c2000 format(' 2000 suft ',/,
-c    +       '    windm = ',e15.6,' utau = ',e15.6,' qstar = ',e15.6,/,
-c    +       '    tsfcc = ',e15.6,' MO L = ',e15.6,' z1/L = ',e15.6,/,
-c    +       '    z1 = ',e15.6,' batag = ',e15.6,' vk = ',e15.6,/,
-c    +       '    batagk = ',e15.6,' zo = ',e15.6)
+      call mo(ibuoy,isfc,ismlt,vk,batag,zody,zosdy,z1,windm,utau,
+     +        nscl,t1xy,tsfcc,qstar,zeta,cd,ch,amonin)
+      t10xy = t1xy - tsfcc
+      thstar = -qstar/utau
 c
       if (utau.gt.10.0) then
          write(6,9000)
@@ -1497,14 +1438,6 @@ c
          go to 9999
       endif
 c
-c Saturated surface humidity uses the same transfer resistance.
-      tsfcc(iqv) = saturation_specific_humidity(tsfcc(1),
-     +                                          surface_pressure)
-      t10xy(iqv) = t1xy(iqv)-tsfcc(iqv)
-      thstar(iqv) = t10xy(iqv)/dnom
-      qstar(iqv) = -utau*thstar(iqv)
-      aut3m(iqv) = qstar(iqv)
-c
       zol = zeta
       hol = zol*zi/z1
 c
@@ -1517,7 +1450,7 @@ c
       utau2     = utau*utau
       au13m     = -utau2*cos(thta)
       au23m     = -utau2*sin(thta)*sign(1.,v1xy)
-      aut3m(1)  =  qstar(1)
+      aut3m = qstar
 c
       return
 c
@@ -1722,12 +1655,14 @@ c
       do iy=iys,iye
       do ix=mxs,mxe
 c
-c Use the general wall solve for SST and neutral conditions.
-      if(isfc .eq. 1 .or. batagk*qstar(1) .eq. 0.0) then
+c Use the general wall solve for moist, SST, and neutral conditions.
+      if(ibuoy_moist .eq. 1 .or. isfc .eq. 1 .or.
+     +   batagk*qstar(1) .eq. 0.0) then
          first_level = u_level1(ix,iy,3:2+nscl)
          surface_values = t_grnd(ix,iy,:)
          fluxes = qstar
          windm = max(0.00001,sqrt(sum(u_level1(ix,iy,1:2)**2)))
+         if(ibuoy_moist .eq. 1) windm = windm + ufree
          call mo(ibuoy,isfc,ismlt,vk,batag,zody,zosdy,z1,windm,utau,
      +           nscl,first_level,surface_values,fluxes,
      +           zol,cd,ch,amonin)

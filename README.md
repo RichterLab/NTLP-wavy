@@ -70,8 +70,13 @@ both modes, the wall model computes vapor flux from saturation at the
 resulting local wall temperature. Set `zo` in `&physical_params` for
 momentum roughness and `zos` for the shared heat and vapor roughness,
 both in meters. `zo` replaces the former `roughness` input. If `zos` is
-omitted, it takes the value of `zo`. Humidity is transported as a passive
-scalar, and the buoyancy and stability terms use potential temperature.
+omitted, it takes the value of `zo`.
+
+`ibuoy_moist = 1` in `&computational_params` is the default and uses virtual
+potential temperature for vertical momentum, surface stability, and
+SGS and resolved TKE buoyancy. Set it to `0` for temperature-only
+buoyancy while retaining humidity transport and vapor exchange at the
+wall. `ibuoy = 0` disables buoyancy in either mode.
 
 The solver requires two-scalar volumes for `path_ran` and `path_res`.
 Generate a new flat spin-up volume with this solver before the wave ramp.
