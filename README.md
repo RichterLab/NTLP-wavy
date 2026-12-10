@@ -67,7 +67,10 @@ model diagnoses the wall temperature. `isfc = 1` prescribes
 `surface_temperature` from `&physical_params` in K and the wall model
 diagnoses the heat flux. The spin-up heat flux applies in flux mode. In
 both modes, the wall model computes vapor flux from saturation at the
-resulting local wall temperature. Humidity is transported as a passive
+resulting local wall temperature. Set `zo` in `&physical_params` for
+momentum roughness and `zos` for the shared heat and vapor roughness,
+both in meters. `zo` replaces the former `roughness` input. If `zos` is
+omitted, it takes the value of `zo`. Humidity is transported as a passive
 scalar, and the buoyancy and stability terms use potential temperature.
 
 The solver requires two-scalar volumes for `path_ran` and `path_res`.

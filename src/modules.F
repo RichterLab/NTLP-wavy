@@ -20,7 +20,7 @@ c ----------------------------------------------------------------------
       real :: domain_x = 3000.0, domain_y = 3000.0,
      +        domain_z = 1500.0, first_face_height = 1.0,
      +        initial_boundary_layer_height = 400.0,
-     +        roughness = 0.001, gravity = 9.81,
+     +        roughness = 0.001, zos = -1.0, gravity = 9.81,
      +        reference_temperature = 290.0,
      +        surface_temperature = 300.0,
      +        free_atmosphere_gradient = 0.003,

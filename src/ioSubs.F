@@ -1,5 +1,5 @@
       subroutine read_input_file
-      use pars
+      use pars, zo => roughness
       implicit none
       include 'mpif.h'
 
@@ -16,7 +16,7 @@
      +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
       namelist /physical_params/ domain_x,domain_y,domain_z,
      +                 first_face_height,initial_boundary_layer_height,
-     +                 roughness,gravity,reference_temperature,
+     +                 zo,zos,gravity,reference_temperature,
      +                 surface_temperature,free_atmosphere_gradient,
      +                 initial_specific_humidity,surface_pressure,
      +                 free_atmosphere_humidity_gradient,
@@ -90,8 +90,11 @@
       if(mod(nzg1,numprocs/ncpu_s) .ne. 0)
      +   call input_error('Vertical slabs must divide the grid evenly')
       if(min(domain_x,domain_y,domain_z,first_face_height,
-     +       roughness,reference_temperature,gravity) .le. 0.0)
+     +       reference_temperature,gravity) .le. 0.0)
      +   call input_error('Domain and physical scales must be positive')
+      if(zos .eq. -1.0) zos = zo
+      if(.not. (zo .gt. 0.0 .and. zos .gt. 0.0))
+     +   call input_error('zo and zos must be positive (meters)')
       if(first_face_height .ge. domain_z)
      +   call input_error('first_face_height must be below domain_z')
       if(isfc .ne. 0 .and. isfc .ne. 1)
@@ -158,14 +161,14 @@ c Use the original plane locations when no selections were supplied.
       end
 
       subroutine print_run_state
-      use pars, only: case,itn,nnx,nny,nnz,iflat,i_move_step
+      use pars, only: case,itn,nnx,nny,nnz,iflat,i_move_step,zos
       use con_data, only: xl,yl,zl,zw1,ugcont,vgcont,fcor,t00,zo,time
       implicit none
 
       write(*,*) 'Initialized case, checkpoint index, time: ',
      +           case,itn,time
       write(*,*) 'Grid points and domain lengths: ',nnx,nny,nnz,xl,yl,zl
-      write(*,*) 'First face height and roughness: ',zw1,zo
+      write(*,*) 'First face height, zo, and zos (m): ',zw1,zo,zos
       write(*,*) 'Geostrophic wind, Coriolis, reference temperature: ',
      +           ugcont,vgcont,fcor,t00
       write(*,*) 'Surface geometry and wave start step: ',iflat,
@@ -631,6 +634,7 @@ c
 c -------- apply the requested surface roughness on continuation
 c
       zo = roughness
+      zody = alog(abs(z1/zo))
 c
 c --------- flaw in t_zero ... fix in later runs
 c

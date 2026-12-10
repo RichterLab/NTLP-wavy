@@ -893,7 +893,8 @@ c
          enddo
 c
          zody = alog(z1b(i,j)/zo + 1.0)
-         call mo(ibuoy,isfc,ismlt,vk,batag,zody,z1b(i,j),
+         zosdy = alog(z1b(i,j)/zos + 1.0)
+         call mo(ibuoy,isfc,ismlt,vk,batag,zody,zosdy,z1b(i,j),
      +           wind(i,j), ustar(i,j), nscl,
      +           tlv1, tsurf, qflux,
      +           zol, cd, ch, amol(i,j))
@@ -923,7 +924,7 @@ c
       return
       end
 
-      subroutine mo(ibuoy,isfc,ismlt,vk,batag,zody,z1,
+      subroutine mo(ibuoy,isfc,ismlt,vk,batag,zody,zosdy,z1,
      +              wind,utau,nscl,t1xy,tsfcc,qstar,
      +              zeta,cd,ch,amonin)
       use pars, only: iqv,surface_pressure
@@ -980,7 +981,7 @@ c
          if(isfc .eq. 0) then
             f_new =  zeta_a + f_con*u_fac**3
          else
-            t_fac = 1.0/amax1((zody - psis),0.01)
+            t_fac = 1.0/amax1((zosdy - psis),0.01)
             f_new =  zeta_a + f_con*u_fac*u_fac*t_fac
          endif
          if(f_new .lt. 0.0) then
@@ -996,9 +997,9 @@ c
       zeta = 0.0
       if(ibuoy .eq. 0 .or. f_con .eq. 0.0) then
           utau     = windm*vk/zody
-          dnom     = zody*vk74in
+          dnom     = zosdy*vk74in
       else
-         dnom      = amax1((zody-psis),0.01)*vk74in
+         dnom      = amax1((zosdy-psis),0.01)*vk74in
          utau      = windm*vk/(zody-psim)
       endif
       if(isfc .eq. 0) then
@@ -1409,6 +1410,7 @@ c
       vsfc  = sqrt(u1xy*u1xy+v1xy*v1xy)
       windm = max(windm,ufree,0.00001)
       vsfc  = max(vsfc,ufree,0.00001)
+      zosdy = alog(abs(z1/zos))
 c
 c ---------- limits for zeta
 c
@@ -1434,7 +1436,7 @@ c
          if(isfc .eq. 0) then
             f_new =  zeta_a + f_con*u_fac**3
          else
-            t_fac = 1.0/(zody - psis)
+            t_fac = 1.0/(zosdy - psis)
             f_new =  zeta_a + f_con*u_fac*u_fac*t_fac
          endif
          if(f_new .lt. 0.0) then
@@ -1457,10 +1459,10 @@ c
       zeta = 0.0
       if(ibuoy .eq. 0 .or. f_con .eq. 0.0) then
          utau = windm*vk/zody
-         dnom = zody*vk74in
+         dnom = zosdy*vk74in
       else
          utau = windm*vk/(zody-psim)
-         dnom = (zody-psis)*vk74in
+         dnom = (zosdy-psis)*vk74in
       endif
       if(isfc .eq. 0) then
          tsfcc(1) = t1xy(1) + qstar(1)*dnom/utau
@@ -1702,6 +1704,7 @@ c
       zeta_mn = -6.0
       zeta_mn_i = 1.0/zeta_mn
       iz   = 1
+      zosdy = alog(abs(z1/zos))
 c     izm1 = iz - 1
 c     izp1 = iz + 1
 c
@@ -1725,7 +1728,7 @@ c Use the general wall solve for SST and neutral conditions.
          surface_values = t_grnd(ix,iy,:)
          fluxes = qstar
          windm = max(0.00001,sqrt(sum(u_level1(ix,iy,1:2)**2)))
-         call mo(ibuoy,isfc,ismlt,vk,batag,zody,z1,windm,utau,
+         call mo(ibuoy,isfc,ismlt,vk,batag,zody,zosdy,z1,windm,utau,
      +           nscl,first_level,surface_values,fluxes,
      +           zol,cd,ch,amonin)
          t_grnd(ix,iy,:) = surface_values
@@ -1739,7 +1742,7 @@ c ----------------- first guess for utau
 c
       utau = .001
 c
-      t10xy(1) = -qstar(1)/utau*zody*vk74in
+      t10xy(1) = -qstar(1)/utau*zosdy*vk74in
       tsfcc(1) = u_level1(ix,iy,3) - t10xy(1)
       vsfc2    = u_level1(ix,iy,1)**2 + u_level1(ix,iy,2)**2
       vsfc     = sqrt(vsfc2)
@@ -1790,7 +1793,8 @@ c
   232    format(' stop because utau=',e15.6,' windm=',e15.6)
          stop 9999
       endif
-      t10xy(1) = -qstar(1)/utau*vk74in*(zody-psis)
+      dnom = (zosdy-psis)*vk74in
+      t10xy(1) = -qstar(1)/utau*dnom
       t_grnd(ix,iy,1) = u_level1(ix,iy,3) - t10xy(1)
 c
       zol = zeta_a
@@ -1811,7 +1815,6 @@ c
 c Diagnose the vapor flux from saturation at the local wall temperature.
       t_grnd(ix,iy,iqv) = saturation_specific_humidity(
      +                             t_grnd(ix,iy,1),surface_pressure)
-      dnom = (zody-psis)*vk74in
       taut3m(ix,iy,iqv) = utau*(t_grnd(ix,iy,iqv) -
      +                               u_level1(ix,iy,2+iqv))/dnom
 c
