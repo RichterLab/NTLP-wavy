@@ -39,6 +39,9 @@ c
          integer, parameter :: maxnx = 512, maxny = 512, maxnz = 512
       integer :: viz_i(maxnx) = 0, viz_j(maxny) = 0,
      +           viz_k(maxnz) = 0
+      integer :: probe_i(maxnx) = 0, probe_j(maxny) = 0
+      real :: height_above_wave(maxnz) = -1.0,
+     +        probe_interval = 0.0, probe_start_time = 0.0
 c
 c ------------ leave following definitions as is
 c
@@ -59,7 +62,7 @@ c ----------------------------------------------------------------------
      +              kfile, jfile, ibcl, ibcu, igrdr
       integer ::    itn = 0
       logical ::    mnout, micut, mhis, msave,
-     +              l_root, l_debug, msave_v
+     +              l_root, l_debug, msave_v, msave_probe
 c ----------------------------------------------------------------------
       real    ::    windm,u1xy,v1xy,t1xy(nscl),
      +              t10xy(nscl),au13m,au23m,aut3m(nscl),tsfcm(nscl),

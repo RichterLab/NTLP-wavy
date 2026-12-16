@@ -1,5 +1,7 @@
       subroutine read_input_file
       use pars, zo => roughness
+      use iso_fortran_env, only: iostat_end
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
       implicit none
       include 'mpif.h'
 
@@ -26,6 +28,8 @@
       namelist /wave_params/ i_move_step,i_spec,i_dir,wave_seed,
      +                 wave_cutoff_divisor,wave_ramp_delay,
      +                 wave_ramp_duration
+      namelist /probe_params/ probe_interval,probe_start_time,
+     +                 probe_i,probe_j,height_above_wave
 
       input_path = 'params.in'
       if(command_argument_count() .gt. 0) then
@@ -55,6 +59,9 @@
       input_group = 'wave_params'
       read(input_unit,nml=wave_params,iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      input_group = 'probe_params'
+      read(input_unit,nml=probe_params,iostat=status_code,iomsg=message)
+      if(status_code .ne. 0 .and. status_code .ne. iostat_end) go to 900
       close(input_unit)
 
       if(iti .lt. 0 .or. itmax .le. iti .or. itmax .gt. 999999)
@@ -128,6 +135,21 @@
      +   any(viz_j .lt. 0 .or. viz_j .gt. nyg1) .or.
      +   any(viz_k .lt. 0 .or. viz_k .gt. nzg1))
      +   call input_error('Visualization indices are outside the grid')
+      if(.not. ieee_is_finite(probe_interval) .or.
+     +   .not. ieee_is_finite(probe_start_time) .or.
+     +   min(probe_interval,probe_start_time) .lt. 0.0)
+     +   call input_error('Probe output times must be nonnegative (s)')
+      if(any(probe_i .lt. 0 .or. probe_i .gt. nxg1) .or.
+     +   any(probe_j .lt. 0 .or. probe_j .gt. nyg1))
+     +   call input_error('Probe indices are outside the grid')
+      if(any(.not. ieee_is_finite(height_above_wave)) .or.
+     +   any(height_above_wave .le. 0.0 .and.
+     +       height_above_wave .ne. -1.0))
+     +   call input_error('Probe heights must be positive (meters)')
+      if(probe_interval .gt. 0.0 .and.
+     +   (all(probe_i .eq. 0) .or. all(probe_j .eq. 0) .or.
+     +    all(height_above_wave .eq. -1.0)))
+     +   call input_error('Probe output requires i, j and height lists')
 
 c Use the original plane locations when no selections were supplied.
       if(all(viz_i .eq. 0) .and. all(viz_j .eq. 0) .and.
@@ -145,6 +167,7 @@ c Use the original plane locations when no selections were supplied.
          write(*,nml=computational_params)
          write(*,nml=physical_params)
          write(*,nml=wave_params)
+         if(probe_interval .gt. 0.0) write(*,nml=probe_params)
       endif
       return
   900 call input_error(trim(input_path)//' &'//trim(input_group)
@@ -293,6 +316,7 @@ c or skip a target between two completed steps.
       step_end = time + dt
       mhis = output_due(ihst,history_start_time)
       msave_v = output_due(iviz,viz_start_time)
+      msave_probe = output_due(probe_interval,probe_start_time)
       msave = output_due(itape,checkpoint_start_time)
       latest_step_end = max(latest_step_end,step_end)
       if(msave) then

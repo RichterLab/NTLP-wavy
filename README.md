@@ -136,5 +136,32 @@ the moving grid at fixed `zeta`. `surface_height` gives the waterline, and
 flux velocity. A restart can append to an existing `viz.nc` when the grid and
 slice selections match and the file ends at or before the checkpoint step.
 
+## Fixed-height probes
+
+To write `cm1out_probe.nc` in `path_seed`, add `&probe_params` after
+`&wave_params` in `params.in`.
+
+```fortran
+&probe_params
+  probe_interval = 1.0         ! Shared sampling interval in model seconds.
+  probe_start_time = 0.0      ! Optional earliest output time in seconds.
+  probe_i = 10, 30             ! One-based x indices.
+  probe_j = 20, 40             ! One-based y indices.
+  height_above_wave = 2.0, 5.0 ! Vertical heights in meters.
+/
+```
+
+This example samples both heights at each of the four grid columns on
+every eligible output step. The solver interpolates vertically between
+the current physical cell centers. Flow values are missing when the
+requested height falls outside the range of those centers. The file
+contains `u`, `v`, `w`, `theta`, `qv`, `rh`, the horizontal coordinates,
+and the wave surface and probe heights. Probe `time` records the end of
+the completed step. Set `probe_interval = 0.0` or omit `&probe_params`
+to disable this output.
+
+A fresh start replaces the probe file. A full restart appends when the
+probe locations match and the file ends at or before the checkpoint step.
+
 `ExRun_Mono`, `ExRun_Real`, and `copyRun` describe the earlier spray solver's
 run setup. Use the `ze7` namelist for this fluid-only branch.
