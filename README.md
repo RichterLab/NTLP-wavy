@@ -29,6 +29,8 @@ the run directory.
 `ncpu_s` sets the number of MPI ranks per horizontal slab. The total rank
 count must be a multiple of `ncpu_s`, and the slabs must divide the vertical
 grid evenly. The mesh is built at Peter's 512 × 512 × 512 size.
+In `&physical_params`, `zw1` sets the first vertical face height of the
+reference grid in meters and defaults to `1.0`.
 
 For a wave ramp from flat turbulence, set `path_ran` to a flat ze7 volume
 generated with temperature and humidity on the same grid and domain.

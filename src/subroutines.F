@@ -5583,7 +5583,6 @@ c
       yl = domain_y
       zl = domain_z
       zi = initial_boundary_layer_height
-      zw1 = first_face_height
       if(iz_space .eq. 4) zl = zl + zw1
 c
       time     = 0.0

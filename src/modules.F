@@ -19,7 +19,7 @@ c ----------------------------------------------------------------------
      +        free_atmosphere_humidity_gradient = -3.0e-6,
      +        surface_pressure = 101325.0
       real :: domain_x = 3000.0, domain_y = 3000.0,
-     +        domain_z = 1500.0, first_face_height = 1.0,
+     +        domain_z = 1500.0,
      +        initial_boundary_layer_height = 400.0,
      +        roughness = 0.001, zos = -1.0, gravity = 9.81,
      +        reference_temperature = 290.0,

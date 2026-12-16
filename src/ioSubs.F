@@ -1,11 +1,13 @@
       subroutine read_input_file
       use pars, zo => roughness
+      use con_data, only: c_c
       use iso_fortran_env, only: iostat_end
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
       implicit none
       include 'mpif.h'
 
       integer :: input_unit, status_code, ierr
+      real :: zw1
       character(len=path_length) :: input_path, message
       character(len=24) :: input_group
       namelist /step_params/ iti,itmax,tmax,itn,imean,ihst,iviz,itape,
@@ -18,7 +20,7 @@
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
      +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
       namelist /physical_params/ domain_x,domain_y,domain_z,
-     +                 first_face_height,initial_boundary_layer_height,
+     +                 zw1,initial_boundary_layer_height,
      +                 zo,zos,gravity,reference_temperature,
      +                 surface_temperature,free_atmosphere_gradient,
      +                 initial_specific_humidity,surface_pressure,
@@ -31,6 +33,7 @@
       namelist /probe_params/ probe_interval,probe_start_time,
      +                 probe_i,probe_j,height_above_wave
 
+      zw1 = 1.0
       input_path = 'params.in'
       if(command_argument_count() .gt. 0) then
          call get_command_argument(1,input_path,status=status_code)
@@ -97,14 +100,14 @@
      +   call input_error('MPI rank count is incompatible with ncpu_s')
       if(mod(nzg1,numprocs/ncpu_s) .ne. 0)
      +   call input_error('Vertical slabs must divide the grid evenly')
-      if(min(domain_x,domain_y,domain_z,first_face_height,
+      if(min(domain_x,domain_y,domain_z,zw1,
      +       reference_temperature,gravity) .le. 0.0)
      +   call input_error('Domain and physical scales must be positive')
       if(zos .eq. -1.0) zos = zo
       if(.not. (zo .gt. 0.0 .and. zos .gt. 0.0))
      +   call input_error('zo and zos must be positive (meters)')
-      if(first_face_height .ge. domain_z)
-     +   call input_error('first_face_height must be below domain_z')
+      if(zw1 .ge. domain_z)
+     +   call input_error('zw1 must be below domain_z')
       if(isfc .ne. 0 .and. isfc .ne. 1)
      +   call input_error('isfc must be 0 (heat flux) or 1 (SST)')
       if(ibuoy_moist .ne. 0 .and. ibuoy_moist .ne. 1)
@@ -160,6 +163,7 @@ c Use the original plane locations when no selections were supplied.
          where(viz_k .gt. nzg1) viz_k = 0
       endif
 
+      c_c%zw1 = zw1
       if(l_root) then
          write(*,*) 'Run parameters read from ',trim(input_path)
          write(*,nml=step_params)
