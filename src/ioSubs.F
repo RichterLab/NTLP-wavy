@@ -1,5 +1,8 @@
       subroutine read_input_file
-      use pars, zo => roughness
+      use pars, zo => roughness, fcor => coriolis, grav => gravity,
+     +          t00 => reference_temperature, xl => domain_x,
+     +          yl => domain_y, zl => domain_z, ugcont => geostrophic_u,
+     +          vgcont => geostrophic_v, surf_p => surface_pressure
       use con_data, only: c_c
       use iso_fortran_env, only: iostat_end
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -14,18 +17,18 @@
      +                 checkpoint_start_time,history_start_time,
      +                 viz_start_time,cfl,ifix_dt,fixed_dt
       namelist /io_params/ case_inp,path_seed,path_res,path_ran
-      namelist /computational_params/ ncpu_s,idebug,iflat,ifree,
+      namelist /computational_params/ icase,ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
      +                 ibuoy_moist,
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
      +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
-      namelist /physical_params/ domain_x,domain_y,domain_z,
+      namelist /physical_params/ xl,yl,zl,
      +                 zw1,initial_boundary_layer_height,
-     +                 zo,zos,gravity,reference_temperature,
+     +                 zo,zos,grav,t00,
      +                 surface_temperature,free_atmosphere_gradient,
-     +                 initial_specific_humidity,surface_pressure,
+     +                 initial_specific_humidity,surf_p,
      +                 free_atmosphere_humidity_gradient,
-     +                 geostrophic_u,geostrophic_v,coriolis,dpdx_con,
+     +                 ugcont,vgcont,fcor,dpdx_con,
      +                 heat_flux,spinup_heat_flux,spinup_heat_steps
       namelist /wave_params/ i_move_step,i_spec,i_dir,wave_seed,
      +                 wave_cutoff_divisor,wave_ramp_delay,
@@ -55,10 +58,24 @@
       read(input_unit,nml=computational_params,
      +     iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      if(icase .ne. mabl_case .and. icase .ne. surface_layer_case)
+     +   call input_error('icase must be 1 (MABL) or 2 (surface layer)')
+      if(icase .eq. surface_layer_case) then
+         fcor = 0.0
+         dpdx_con = surface_layer_ustar**2
+      endif
       input_group = 'physical_params'
       read(input_unit,nml=physical_params,
      +     iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      if(icase .eq. surface_layer_case) then
+         if(fcor .ne. 0.0)
+     +      call input_error('icase=2 requires fcor=0')
+         if(.not. ieee_is_finite(dpdx_con))
+     +      call input_error('icase=2 requires finite dpdx_con')
+         ugcont = 0.0
+         vgcont = 0.0
+      endif
       input_group = 'wave_params'
       read(input_unit,nml=wave_params,iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
@@ -100,29 +117,27 @@
      +   call input_error('MPI rank count is incompatible with ncpu_s')
       if(mod(nzg1,numprocs/ncpu_s) .ne. 0)
      +   call input_error('Vertical slabs must divide the grid evenly')
-      if(min(domain_x,domain_y,domain_z,zw1,
-     +       reference_temperature,gravity) .le. 0.0)
+      if(min(xl,yl,zl,zw1,t00,grav) .le. 0.0)
      +   call input_error('Domain and physical scales must be positive')
       if(zos .eq. -1.0) zos = zo
       if(.not. (zo .gt. 0.0 .and. zos .gt. 0.0))
      +   call input_error('zo and zos must be positive (meters)')
-      if(zw1 .ge. domain_z)
-     +   call input_error('zw1 must be below domain_z')
+      if(zw1 .ge. zl)
+     +   call input_error('zw1 must be below zl')
       if(isfc .ne. 0 .and. isfc .ne. 1)
      +   call input_error('isfc must be 0 (heat flux) or 1 (SST)')
       if(ibuoy_moist .ne. 0 .and. ibuoy_moist .ne. 1)
      +   call input_error('ibuoy_moist must be 0 or 1')
-      if(surface_temperature .le. 0.0 .or.
-     +   surface_pressure .le. 0.0)
+      if(surface_temperature .le. 0.0 .or. surf_p .le. 0.0)
      +   call input_error('Surface temperature and pressure must be >0')
       if(iti .eq. 0 .and. len_trim(path_ran) .eq. 0) then
          call check_initial_humidity(initial_specific_humidity)
          call check_initial_humidity(initial_specific_humidity +
      +        free_atmosphere_humidity_gradient *
-     +        max(0.0, domain_z - initial_boundary_layer_height))
+     +        max(0.0, zl - initial_boundary_layer_height))
       endif
       if(iflat .ne. 0 .and. iflat .ne. 2)
-     +   call input_error('ze7 supports iflat=0 or iflat=2')
+     +   call input_error('Require iflat=0 or iflat=2')
       if(i_move_step .ge. 0 .and.
      +   (i_move_step .lt. 1 .or. iflat .ne. 2))
      +   call input_error('Wave motion requires iflat=2 and a step > 0')
@@ -191,7 +206,8 @@ c Use the original plane locations when no selections were supplied.
       end
 
       subroutine print_run_state
-      use pars, only: case,itn,nnx,nny,nnz,iflat,i_move_step,zos
+      use pars, only: case,itn,nnx,nny,nnz,iflat,i_move_step,zos,
+     +                icase,surface_layer_case,dpdx_con_z
       use con_data, only: xl,yl,zl,zw1,ugcont,vgcont,fcor,t00,zo,time
       implicit none
 
@@ -199,8 +215,14 @@ c Use the original plane locations when no selections were supplied.
      +           case,itn,time
       write(*,*) 'Grid points and domain lengths: ',nnx,nny,nnz,xl,yl,zl
       write(*,*) 'First face height, zo, and zos (m): ',zw1,zo,zos
-      write(*,*) 'Geostrophic wind, Coriolis, reference temperature: ',
-     +           ugcont,vgcont,fcor,t00
+      if(icase .eq. surface_layer_case) then
+         write(*,*) 'Streamwise acceleration and reference temp: ',
+     +              dpdx_con_z,t00
+      else
+         write(*,*)
+     +      'Geostrophic wind, Coriolis, reference temperature: ',
+     +              ugcont,vgcont,fcor,t00
+      endif
       write(*,*) 'Surface geometry and wave start step: ',iflat,
      +           i_move_step
       end
@@ -565,7 +587,7 @@ c The native volume stores nvar+4 MPI_REAL8 values at each cell.
       expected_bytes = int(nvar+4,mpi_offset_kind)*nnx*nny*nnz*8
       if(file_bytes .ne. expected_bytes) then
          if(l_root) then
-            write(*,*) 'Incompatible ze7 volume: ',trim(volume_path)
+            write(*,*) 'Incompatible volume: ',trim(volume_path)
             write(*,*) 'Expected ',nscl,' scalars on grid ',nnx,nny,nnz
             write(*,*) 'Expected bytes: ',expected_bytes,
      +                 '; found: ',file_bytes
@@ -643,6 +665,14 @@ c
       rewind(nvelc)
       read(nvelc,err=9993) c_c, c_s, case
       close(nvelc)
+      if(icase .eq. surface_layer_case) then
+         fcor = 0.0
+         fcor_h = 0.0
+         ugcont = 0.0
+         vgcont = 0.0
+         ug(1:nnz) = 0.0
+         vg(1:nnz) = 0.0
+      endif
 c Reapply the runtime buoyancy flag to the restored reference state.
       batag = grav/t00
       if(ibuoy .eq. 0) batag = 0.0

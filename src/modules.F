@@ -11,6 +11,8 @@ c ----------------------------------------------------------------------
      +           i_fft = 1, i_dir = 1, i_sponge = 1,
      +           wave_seed = 1, wave_cutoff_divisor = 3
       integer, parameter :: iocean = 0, i3d_surf = 1, k8 = 8
+      integer, parameter :: mabl_case = 1, surface_layer_case = 2
+      integer :: icase = mabl_case
       integer :: ibuoy_moist = 1
       real :: tmax = 0.0, itape = 100.0, ihst = 0.5, iviz = 2.5,
      +        checkpoint_start_time = 0.0, history_start_time = 0.0,
@@ -95,6 +97,7 @@ c ----------------------------------------------------------------------
      +              t_stage, t_stage2, t_stage3,
      +              dtalp
 c ----------------------------------------------------------------------
+      real, parameter :: surface_layer_ustar = 0.830952048
       real ::       cfl = 0.5, dpdx_con = 0.79122**2
       real ::       dpdx_con_z
 c ----------------------------------------------------------------------

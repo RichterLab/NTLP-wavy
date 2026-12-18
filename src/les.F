@@ -151,6 +151,8 @@ c
          else
             if(iocean .eq. 1) then
                call randoc
+            elseif(icase .eq. surface_layer_case) then
+               call random_wt
             else
                call random
             endif

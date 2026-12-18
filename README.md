@@ -54,13 +54,32 @@ The standard run log goes to stdout. Set `idebug = 1` in
 for each MPI rank in `path_seed`. The default `idebug = 0` skips those
 per-rank files.
 
+## ra6 surface layer
+
+Set `icase = 2` in `&computational_params` for the pressure-driven surface
+layer. The solver applies `dpdx_con / zl` as a streamwise acceleration,
+uses the `avg_j_i` pressure coefficient, and uses the wind-tunnel profile
+for a fresh start. `fcor` defaults to zero in this mode. Set `ibuoy = 0`
+to match Peter's `ra6` buoyancy setting. The default `icase = 1` uses
+geostrophic forcing and the `g33` pressure coefficient for `ze7`.
+
+For Peter's `ra6` grid, set `nzg1 = maxnz = 128` in `src/modules.F` and
+rebuild on the cluster. The horizontal counts are 512 in both cases. Use
+`nzg1 = maxnz = 512` for a `ze7` build.
+
+Start `ra6` with `iflat = 0`, `i_move_step = -1`, and both input volume
+paths blank. After the flat flow has developed, point the wave-run input's
+`path_ran` at a saved flat volume from that build. Set `iflat = 2`,
+`i_move_step = 1`, `spinup_heat_steps = 0`, and `wave_cutoff_divisor = 9`.
+Use separate output directories for the flat run and the wave ramp.
+
 ## Humidity and surface exchange
 
 The second transported scalar is specific humidity in kg/kg. For a flat
 start, `initial_specific_humidity` sets the value below
 `initial_boundary_layer_height`. Above that height the initial profile
 uses `free_atmosphere_humidity_gradient` in (kg/kg)/m. Set
-`surface_pressure` in Pa for saturation and the reference-pressure RH
+`surf_p` in Pa for saturation and the reference-pressure RH
 diagnostic. The standard `iradup = 0` lid extrapolates the horizontal-mean
 gradient from the top two interior levels separately for each scalar.
 
@@ -87,8 +106,8 @@ Use new output directories for the two runs. Humidity diagnostics in
 humidity `rhxym`, and vapor flux profiles `wqle`, `wqsb`, and `wq_tot`.
 Surface diagnostics are `tsfc`, `wtsfc`, `qsfc`, and `wqsfc`.
 The air temperature profile `tempxym` and both RH diagnostics use a dry-adiabatic
-hydrostatic reference profile anchored at `reference_temperature` and
-`surface_pressure` at zero height. `txym` holds potential temperature.
+hydrostatic reference profile anchored at `t00` and `surf_p` at zero
+height. `txym` holds potential temperature.
 `viz.nc` includes `qv` and `rh` slices for each selected orientation.
 Both files report relative humidity in percent.
 

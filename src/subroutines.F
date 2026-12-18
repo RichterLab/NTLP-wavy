@@ -654,7 +654,7 @@ c                account for box height
 c
 c     t_ref      = 0.0
 c
-      dpdx_con_z = dpdx_con/zl
+      if(icase .eq. surface_layer_case) dpdx_con_z = dpdx_con/zl
 c
 c -------------------- specify cooling rate and initial
 c                      temperature even for restarts
@@ -1375,15 +1375,15 @@ c
       km1 = k - 1
       kp1 = k + 1
 c
-c ------------ geostrophic wind
+c ------------ large-scale pressure-gradient forcing
 c
-      u_geo = -fcor*vg(k)
-      v_geo =  fcor*(ug(k)-ugal)
-c
-c ----------- for wind tunnel type simulations, account for box height
-c
-c     u_geo = dpdx_con_z
-c     v_geo = 0.0
+      if(icase .eq. surface_layer_case) then
+         u_geo = dpdx_con_z
+         v_geo = 0.0
+      else
+         u_geo = -fcor*vg(k)
+         v_geo =  fcor*(ug(k)-ugal)
+      endif
 c
       do j=iys,iye
       do i=1,nnx
@@ -3110,8 +3110,14 @@ c
       use fftwk
       use con_data
       use con_stats
+      real vertical_weight(0:nnz)
 c
       call get_avg_j
+      if(icase .eq. surface_layer_case) then
+         vertical_weight = avg_j_i(0:nnz)
+      else
+         vertical_weight = g33(0:nnz)
+      endif
 c
       do k=izs-1,ize+1
          do j=iys,iye
@@ -3129,7 +3135,7 @@ c
          p_err = 0.0
          call build_rhs(ip_iter)
          call div_flux_vel
-         call pressure
+         call pressure(vertical_weight)
          call build_rhs(ip_iter)
       else
 c
@@ -3140,8 +3146,8 @@ c
             ip_iter = ip_iter + 1
             call build_rhs(ip_iter)
             call div_flux_vel
-            call precon_p(ip_iter)
-            call pressure
+            call precon_p(ip_iter,vertical_weight)
+            call pressure(vertical_weight)
 c           call dealias_p
             call update_p(istage,ip_iter,ip_con)
          if(ip_iter .lt. ip_max .and. ip_con .eq. 0) go to 1
@@ -3692,7 +3698,7 @@ c
       return
       end
 
-      subroutine precon_p(ip_iter)
+      subroutine precon_p(ip_iter,vertical_weight)
 c
 c -------- evaluate the preconditioner at the last iteration
 c          for p, p_old has last iteration
@@ -3704,6 +3710,7 @@ c
       use con_data
       use con_stats
 c
+      real, intent(in) :: vertical_weight(0:nnz)
       real fnt1(nnx,iys:iye,izs:ize)
 c
       gami   = 1.0/dtgama
@@ -3758,11 +3765,8 @@ c
       do k=max(izs,2),ize
          kp1    = k + 1
          km1    = k - 1
-c        facu_i = avg_j_i(k)
-c        facl_i = avg_j_i(km1)
-c
-         facu_i = g33(k)
-         facl_i = g33(km1)
+         facu_i = vertical_weight(k)
+         facl_i = vertical_weight(km1)
          do j=iys,iye
          do i=1,nnx
             dpdz_u = facu_i*(p_old(i,j,kp1) - p_old(i,j,k))*dzu_i(kp1)
@@ -3774,9 +3778,7 @@ c
       if(izs == 1) then
          k      = izs
          kp1    = izs + 1
-c        facu_i = avg_j_i(k)
-c
-         facu_i = g33(k)
+         facu_i = vertical_weight(k)
          do j=iys,iye
          do i=1,nnx
             dpdz_u   = facu_i*(p_old(i,j,kp1) - p_old(i,j,k))*dzu_i(kp1)
@@ -4099,7 +4101,7 @@ c
       return
       end
 
-      subroutine pressure
+      subroutine pressure(vertical_weight)
 c
 c -------- solve for fluctuating pressure using a matrix transpose
 c          across mpi tasks and tridiagonal solver.
@@ -4114,6 +4116,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      real, intent(in) :: vertical_weight(0:nnz)
       real pfft(nny,jxs:jxe,izs-1:ize+1)
       real pt(0:nnz+1,jxs:jxe,jys:jye)
       real ptopfft(nny,jxs:jxe,1:2)
@@ -4144,7 +4147,7 @@ c
       call xtoz_trans(pfft,pt,nny,nnz,jys,jye,jy_s,jy_e,
      +                jxs,jxe,izs,ize,iz_s,iz_e,myid,ncpu_s,
      +                numprocs)
-      call solve_trid(pt, ptopfft)
+      call solve_trid(pt,ptopfft,vertical_weight)
 c
 c ------------- transpose back
 c
@@ -4191,7 +4194,7 @@ c
       return
       end
 
-      subroutine solve_trid(pt, ptop)
+      subroutine solve_trid(pt,ptop,vertical_weight)
 c
 c --------- tridiagonal solver. odd order for ptop, ptop2
 c           because of 2d-fft
@@ -4200,6 +4203,7 @@ c
       use con_data
       use con_stats
 c
+      real, intent(in) :: vertical_weight(0:nnz)
       real ptop(nny,jxs:jxe,1:2)
       real pt(0:nnz+1,jxs:jxe,jys:jye)
       real aa(nnz,jxs:jxe),bb(nnz,jxs:jxe),
@@ -4207,11 +4211,8 @@ c
       real fac_u(nnz), fac_l(nnz), fac_a(nnz)
 c
       do iz=1,nnz
-c        fac_u(iz) = avg_j_i(iz)/(dzw(iz)*dzu(iz+1))
-c        fac_l(iz) = avg_j_i(iz-1)/(dzw(iz)*dzu(iz))
-c
-         fac_u(iz) = g33(iz)/(dzw(iz)*dzu(iz+1))
-         fac_l(iz) = g33(iz-1)/(dzw(iz)*dzu(iz))
+         fac_u(iz) = vertical_weight(iz)/(dzw(iz)*dzu(iz+1))
+         fac_l(iz) = vertical_weight(iz-1)/(dzw(iz)*dzu(iz))
          fac_a(iz) = fac_l(iz) + fac_u(iz)
       enddo
 c
@@ -5673,6 +5674,8 @@ c     ugcont = ugcont - ugal
 c ----------- set surface friction velocity here and in sr. sufto
 c        utau = 4.29e-03
          utau = 7.00e-03
+      elseif(icase .eq. surface_layer_case) then
+         utau = surface_layer_ustar
       else
          ufree = 0.07*(abs(batag*qstar(1)*dzw(1)))**(1./3.)
 c
@@ -7155,16 +7158,15 @@ CHECK
 c
 c     izi = (50*nnz)/100
 c
-      izi = 100
+      izi = min(100,nnz)
       zi  = z(izi)
 c
-      ustar_gues = 0.79122
-      ustar_vk   = ustar_gues/vk
+      ustar_vk = surface_layer_ustar/vk
       do iz=izs,ize
          do iy=iys,iye
          do ix=1,nnx
             u(ix,iy,iz) = ustar_vk*
-     +                    alog((zgrid_u(ix,iy,iz) - bndy(ix,iy))/zo)
+     +                    alog(zgrid_u(ix,iy,iz)/zo + 1.0)
             v(ix,iy,iz) = 0.0
             w(ix,iy,iz) = 0.0
             e(ix,iy,iz) = 0.0
@@ -7212,7 +7214,7 @@ c             that we have motions at first time step
 c             made dimensionless by ustar
 c
          ampv = 3.000
-         ampt = 0.30
+         ampt = 0.90
 c
 c ------- simple random field scaled between -0.5 and 0.5
 c
@@ -7251,6 +7253,8 @@ c
             u(ix,iy,iz)   = u(ix,iy,iz) - psiy(ix,iy,izs)*facv
             v(ix,iy,iz)   = v(ix,iy,iz) + psix(ix,iy)*facv
             t(ix,iy,1,iz) = t(ix,iy,1,iz) + psi(ix,iy)*ampt
+            uf(ix,iy,iz)  = u(ix,iy,iz)
+            vf(ix,iy,iz)  = v(ix,iy,iz)
          enddo
          enddo
          endif
