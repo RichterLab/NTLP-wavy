@@ -149,21 +149,25 @@ To write `cm1out_probe.nc` in `path_seed`, add `&probe_params` after
   probe_start_time = 0.0      ! Optional earliest output time in seconds.
   probe_i = 10, 30             ! One-based x indices.
   probe_j = 20, 40             ! One-based y indices.
-  height_above_wave = 2.0, 5.0 ! Vertical heights in meters.
+  height_above_wave = 2.0, 5.0 ! Paired probe heights in meters.
 /
 ```
 
-This example samples both heights at each of the four grid columns on
-every eligible output step. The solver interpolates vertically between
-the current physical cell centers. Flow values are missing when the
-requested height falls outside the range of those centers. The file
-contains `u`, `v`, `w`, `theta`, `qv`, `rh`, the horizontal coordinates,
-and the wave surface and probe heights. Probe `time` records the end of
-the completed step. Set `probe_interval = 0.0` or omit `&probe_params`
-to disable this output.
+This example samples a pair at each height in each of the four grid
+columns on every eligible output step. The `_zeta` fields, such as `w_zeta`,
+hold the requested clearance above the instantaneous wave surface. The `_z`
+fields, such as `w_z`, hold the same nominal height above mean sea level
+(`z = 0`). Both sets use vertical interpolation between physical cell centers.
+Fixed-height probes at or below the wave surface read as missing. Flow
+values are also missing when the target cannot be bracketed by air cell centers.
+The two sets share the horizontal coordinates, `surface_height`, and `time`.
+Probe `time` records the end of the completed step. Set `probe_interval = 0.0`
+or omit `&probe_params` to disable this output.
 
-A fresh start replaces the probe file. A full restart appends when the
-probe locations match and the file ends at or before the checkpoint step.
+A fresh start replaces the probe file. A full restart appends when the file
+uses the paired variables, the probe locations match, and the file ends at
+or before the checkpoint step. Use a new output directory when restarting
+from a run with the older, unsuffixed probe output.
 
 `ExRun_Mono`, `ExRun_Real`, and `copyRun` describe the earlier spray solver's
 run setup. Use the `ze7` namelist for this fluid-only branch.

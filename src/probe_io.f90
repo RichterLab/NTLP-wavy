@@ -15,6 +15,10 @@ module probe_io
   integer, parameter :: theta_field = 4, qv_field = 5, zeta_field = 6
   integer, parameter :: rh_field = 7, z_phys_field = 8, nfields = 8
   integer, parameter :: availability = nfields + 1, wave_height = nfields + 2
+  integer, parameter :: wave_following = 1, fixed_z = 2, nmodes = 2
+  character(len=5), parameter :: suffixes(nmodes) = [character(len=5) :: '_zeta', '_z']
+  character(len=36), parameter :: height_references(nmodes) = [character(len=36) :: &
+    'fixed height above the wave', 'fixed height above mean sea level']
   character(len=8), parameter :: field_names(nfields) = [character(len=8) :: &
     'u', 'v', 'w', 'theta', 'qv', 'zeta', 'rh', 'z_phys']
   character(len=8), parameter :: field_units(nfields) = [character(len=8) :: &
@@ -26,7 +30,7 @@ module probe_io
 
   integer, allocatable :: selected_i(:), selected_j(:)
   real, allocatable :: heights(:)
-  integer :: ncid = -1, record_index, step_id, time_id, surface_id, field_ids(nfields)
+  integer :: ncid = -1, record_index, step_id, time_id, surface_id, field_ids(nfields,nmodes)
 
 contains
 
@@ -35,7 +39,7 @@ contains
     character(len=3) :: stored_case
     logical :: append_file
     integer :: create_mode, time_dim, i_dim, j_dim, height_dim, dims(4)
-    integer :: i_id, j_id, x_id, y_id, height_id, field, last_step
+    integer :: i_id, j_id, x_id, y_id, height_id, mode, field, last_step
 
     call select_probes
     path = trim(path_seed)//'/cm1out_probe.nc'
@@ -63,12 +67,19 @@ contains
     call bind_variable('probe_j', nf90_int, [j_dim], '1', 'Selected 1-based y index', j_id)
     call bind_variable('x', nf90_double, [i_dim], 'm', 'Physical x coordinate', x_id)
     call bind_variable('y', nf90_double, [j_dim], 'm', 'Physical y coordinate', y_id)
-    call bind_variable('height_above_wave', nf90_double, [height_dim], 'm', 'Vertical clearance above the wave', height_id)
+    call bind_variable('height_above_wave', nf90_double, [height_dim], 'm', &
+                       'Nominal height above the wave (_zeta) or mean sea level (_z)', height_id)
     call bind_variable('surface_height', nf90_double, [i_dim, j_dim, time_dim], 'm', 'Local wave elevation', surface_id)
     dims = [height_dim, i_dim, j_dim, time_dim]
-    do field = 1, nfields
-      call bind_variable(field_names(field), nf90_double, dims, field_units(field), field_descriptions(field), &
-                         field_ids(field))
+    do mode = 1, nmodes
+      do field = 1, nfields
+        call bind_variable(trim(field_names(field))//trim(suffixes(mode)), nf90_double, dims, field_units(field), &
+                           field_descriptions(field), field_ids(field,mode))
+        if (.not. append_file) then
+          call check(nf90_put_att(ncid, field_ids(field,mode), 'height_reference', trim(height_references(mode))))
+          call check(nf90_put_att(ncid, field_ids(field,mode), '_FillValue', nf90_fill_double))
+        end if
+      end do
     end do
 
     if (append_file) then
@@ -116,9 +127,12 @@ contains
       character(len=*), intent(in) :: name, units, description
       integer, intent(in) :: xtype, dims(:)
       integer, intent(out) :: varid
+      integer :: status
 
       if (append_file) then
-        call check(nf90_inq_varid(ncid, trim(name), varid))
+        status = nf90_inq_varid(ncid, trim(name), varid)
+        if (status == nf90_enotvar) call fail('Missing '//trim(name)//'. Use a new output directory.')
+        call check(status)
       else
         call check(nf90_def_var(ncid, trim(name), xtype, dims, varid))
         call check(nf90_put_att(ncid, varid, 'units', trim(units)))
@@ -139,15 +153,15 @@ contains
 
   subroutine probe_write(it)
     integer, intent(in) :: it
-    integer :: a, b, h, i, j, nh, ni, field, ierr
+    integer :: a, b, h, i, j, nh, ni, mode, field, ierr
     real :: pressure, exner, surface
-    real, allocatable :: local(:,:,:), samples(:,:,:)
+    real, allocatable :: local(:,:,:,:), samples(:,:,:,:)
     external :: MPI_Reduce
 
     if (.not. allocated(heights)) call select_probes
     nh = size(heights)
     ni = size(selected_i)
-    allocate(local(nh,ni,wave_height), samples(nh,ni,wave_height))
+    allocate(local(nh,ni,wave_height,nmodes), samples(nh,ni,wave_height,nmodes))
 
     ! Process one y selection at a time to limit buffer size for large lists.
     do b = 1, size(selected_j)
@@ -158,30 +172,40 @@ contains
           i = selected_i(a)
           ! The surface used to construct zgrid_u is available in every vertical slab.
           surface = bndy_t(i,j,2)
-          if (izs == 1) local(1,a,wave_height) = surface
-          call sample_column(i, j, surface, local(:,a,:))
+          if (izs == 1) local(1,a,wave_height,wave_following) = surface
+          call sample_column(i, j, surface, surface, local(:,a,:,wave_following))
+          call sample_column(i, j, surface, 0.0, local(:,a,:,fixed_z))
         end do
       end if
       call MPI_Reduce(local, samples, size(local), MPI_REAL8, MPI_SUM, i_root, MPI_COMM_WORLD, ierr)
       if (ierr /= MPI_SUCCESS) call fail('MPI probe reduction failed.')
       if (.not. l_root) cycle
 
-      do a = 1, ni
-        do h = 1, nh
-          if (samples(h,a,availability) == 1.0) then
-            call humidity_reference_state(samples(h,a,zeta_field), surface_pressure, grav, t00, pressure, exner)
-            samples(h,a,rh_field) = rh(samples(h,a,qv_field), samples(h,a,theta_field)*exner, pressure)
-          else
-            samples(h,a,1:rh_field) = nf90_fill_double
-          end if
-          samples(h,a,z_phys_field) = samples(1,a,wave_height) + heights(h)
-        end do
-      end do
-      call check(nf90_put_var(ncid, surface_id, samples(1,:,wave_height), &
+      call check(nf90_put_var(ncid, surface_id, samples(1,:,wave_height,wave_following), &
                              start=[1, b, record_index], count=[ni, 1, 1]))
-      do field = 1, nfields
-        call check(nf90_put_var(ncid, field_ids(field), samples(:,:,field), &
-                               start=[1, 1, b, record_index], count=[nh, ni, 1, 1]))
+      do mode = 1, nmodes
+        do a = 1, ni
+          surface = samples(1,a,wave_height,wave_following)
+          do h = 1, nh
+            if (samples(h,a,availability,mode) == 1.0) then
+              call humidity_reference_state(samples(h,a,zeta_field,mode), surface_pressure, grav, t00, pressure, exner)
+              samples(h,a,rh_field,mode) = rh(samples(h,a,qv_field,mode), samples(h,a,theta_field,mode)*exner, pressure)
+            else
+              samples(h,a,1:rh_field,mode) = nf90_fill_double
+            end if
+            if (mode == wave_following) then
+              samples(h,a,z_phys_field,mode) = surface + heights(h)
+            else if (heights(h) > surface) then
+              samples(h,a,z_phys_field,mode) = heights(h)
+            else
+              samples(h,a,z_phys_field,mode) = nf90_fill_double
+            end if
+          end do
+        end do
+        do field = 1, nfields
+          call check(nf90_put_var(ncid, field_ids(field,mode), samples(:,:,field,mode), &
+                                 start=[1, 1, b, record_index], count=[nh, ni, 1, 1]))
+        end do
       end do
     end do
 
@@ -194,17 +218,18 @@ contains
     end if
   end subroutine probe_write
 
-  subroutine sample_column(i, j, surface, values)
+  subroutine sample_column(i, j, surface, reference_height, values)
     integer, intent(in) :: i, j
-    real, intent(in) :: surface
+    real, intent(in) :: surface, reference_height
     real, intent(inout) :: values(:,:)
     integer :: h, k
     real :: lower, upper, weight
 
     do h = 1, size(heights)
+      if (heights(h) <= surface - reference_height) cycle
       do k = max(1, izs-1), min(ize, nnz-1)
-        lower = zgrid_u(i,j,k) - surface
-        upper = zgrid_u(i,j,k+1) - surface
+        lower = zgrid_u(i,j,k) - reference_height
+        upper = zgrid_u(i,j,k+1) - reference_height
         if (upper <= lower .or. heights(h) < lower .or. heights(h) > upper) cycle
         ! Interior centers belong to the interval that starts there. Include the last center too.
         if (heights(h) == upper .and. k < nnz-1) cycle
