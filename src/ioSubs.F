@@ -19,7 +19,7 @@
       namelist /io_params/ case_inp,path_seed,path_res,path_ran
       namelist /computational_params/ icase,ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
-     +                 ibuoy_moist,
+     +                 ibuoy_moist,pressure_preconditioner,
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
      +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
       namelist /physical_params/ xl,yl,zl,
@@ -60,6 +60,12 @@
       if(status_code .ne. 0) go to 900
       if(icase .ne. mabl_case .and. icase .ne. surface_layer_case)
      +   call input_error('icase must be 1 (MABL) or 2 (surface layer)')
+      select case(pressure_preconditioner)
+      case('avg_j_i','g33_mean','g33_max')
+      case default
+         call input_error('pressure_preconditioner must be avg_j_i, ' //
+     +                    'g33_mean, or g33_max')
+      end select
       if(icase .eq. surface_layer_case) then
          fcor = 0.0
          dpdx_con = surface_layer_ustar**2

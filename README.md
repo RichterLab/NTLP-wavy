@@ -57,11 +57,10 @@ per-rank files.
 ## ra6 surface layer
 
 Set `icase = 2` in `&computational_params` for the pressure-driven surface
-layer. The solver applies `dpdx_con / zl` as a streamwise acceleration,
-uses the `avg_j_i` pressure coefficient, and uses the wind-tunnel profile
-for a fresh start. `fcor` defaults to zero in this mode. Set `ibuoy = 0`
-to match Peter's `ra6` buoyancy setting. The default `icase = 1` uses
-geostrophic forcing and the `g33` pressure coefficient for `ze7`.
+layer. The solver applies `dpdx_con / zl` as a streamwise acceleration and
+uses the wind-tunnel profile for a fresh start. `fcor` defaults to zero in
+this mode. Set `ibuoy = 0` to match Peter's `ra6` buoyancy setting. The
+default `icase = 1` uses geostrophic forcing for `ze7`.
 
 For Peter's `ra6` grid, set `nzg1 = maxnz = 128` in `src/modules.F` and
 rebuild on the cluster. The horizontal counts are 512 in both cases. Use
@@ -72,6 +71,15 @@ paths blank. After the flat flow has developed, point the wave-run input's
 `path_ran` at a saved flat volume from that build. Set `iflat = 2`,
 `i_move_step = 1`, `spinup_heat_steps = 0`, and `wave_cutoff_divisor = 9`.
 Use separate output directories for the flat run and the wave ramp.
+
+## Pressure preconditioner
+
+Set `pressure_preconditioner` in `&computational_params` for either `icase`.
+`'g33_mean'` is the default and uses the horizontal mean of the metric at
+each vertical level. `'g33_max'` uses the horizontal maximum, as in
+Peter's `tb6`. Both reduce the metric at cell centers before interpolating
+to faces. Use `'avg_j_i'` for the original `ra6` coefficient based on the
+mean layer stretch.
 
 ## Humidity and surface exchange
 

@@ -3112,12 +3112,7 @@ c
       use con_stats
       real vertical_weight(0:nnz)
 c
-      call get_avg_j
-      if(icase .eq. surface_layer_case) then
-         vertical_weight = avg_j_i(0:nnz)
-      else
-         vertical_weight = g33(0:nnz)
-      endif
+      call get_avg_j(vertical_weight)
 c
       do k=izs-1,ize+1
          do j=iys,iye
@@ -3612,12 +3607,9 @@ c
       return
       end
 
-      subroutine get_avg_j
+      subroutine get_avg_j(vertical_weight)
 c
-c ------- compute the average of (1/J,J, g33) for use in preconditioner
-c         metrics are at the new time?
-c
-c ------------ metric definitions
+c ------- build horizontal and vertical preconditioner coefficients
 c
 c     gm(.,.,.,1)  = z_zeta = 1/J
 c     gm(.,.,.,2)  = zeta_x = - z_xi*J
@@ -3625,76 +3617,77 @@ c     gm(.,.,.,3)  = zeta_y = - z_eta*J
 c     gm(.,.,.,4)  = zeta_z = 1/z_zeta = J
 c
       use pars
-      use fields
-      use fftwk
-      use con_data
-      use con_stats
+      use fields, only: gm
+      use con_data, only: fnxy
+      implicit none
+      include 'mpif.h'
+      real, intent(out) :: vertical_weight(0:nnz)
+      real :: g33_center(nnz+1), global_max(nnz), fac, metric
+      integer :: i,j,k,ierr
+      logical :: use_max
 c
-c --------- 1/J values stored at cell centers
+c ------- horizontally average 1/J at cell centers
 c
-      do k=0,nnz+1
-         avg_j(k) = 0.0
-         g33_c(k) = 0.0
-      enddo
+      avg_j(1:nnz) = 0.0
       do k=izs,ize
          do j=iys,iye
          do i=1,nnx
-c           avg_j(k) = avg_j(k) + gm2(i,j,k,1)
             avg_j(k) = avg_j(k) + gm(i,j,k,1)
          enddo
          enddo
          avg_j(k) = avg_j(k)*fnxy
       enddo
-c
-c ---------- gather partial sums for avg_j
-c
       call mpi_sum_z(avg_j(1),i_root,myid,nnz,1)
-c
-c ---------- now 1/J values stored at cell faces
-c
       avg_j(0)     = avg_j(1)
       avg_j(nnz+1) = avg_j(nnz)
-      do k=1,nnz
-         fac        = avg_j(k+1)*weit(k) + avg_j(k)*weitm(k)
-         avg_j_i(k) = 1.0/fac
-      enddo
-      avg_j_i(0)     = 1.0/avg_j(1)
-      avg_j_i(nnz+1) = 1.0/avg_j(nnz)
 c
-c     write(nprt,1001) (k,avg_j(k),avg_j_i(k),k=0,nnz+1)
-c1001 format(' 1000 get_avg_j ',/,
-c    +       ' k ',5x,' avg j',5x,' avg j_i ',/,
-c    +       (i5,2e15.6))
+c ------- invert the interpolated mean layer stretch for avg_j_i
 c
-c --------- get average g33 at cell faces
+      if(pressure_preconditioner .eq. 'avg_j_i') then
+         do k=1,nnz
+            fac = avg_j(k+1)*weit(k) + avg_j(k)*weitm(k)
+            vertical_weight(k) = 1.0/fac
+         enddo
+         vertical_weight(0) = 1.0/avg_j(1)
+         return
+      endif
 c
+c ------- reduce the local metric at each center level
+c
+      use_max = pressure_preconditioner .eq. 'g33_max'
+      g33_center(1:nnz) = 0.0
       do k=izs,ize
          do j=iys,iye
          do i=1,nnx
-            fac  = (gm(i,j,k,2)*gm(i,j,k,4))**2 +
-     +             (gm(i,j,k,3)*gm(i,j,k,4))**2 +
-     +             (gm(i,j,k,4)*gm(i,j,k,4))**2
-            g33_c(k) = g33_c(k) + fac*gm(i,j,k,1)
+            fac = (gm(i,j,k,2)*gm(i,j,k,4))**2 +
+     +            (gm(i,j,k,3)*gm(i,j,k,4))**2 +
+     +            (gm(i,j,k,4)*gm(i,j,k,4))**2
+            metric = fac*gm(i,j,k,1)
+            if(use_max) then
+               g33_center(k) = max(g33_center(k),metric)
+            else
+               g33_center(k) = g33_center(k) + metric
+            endif
          enddo
          enddo
-         g33_c(k) = g33_c(k)*fnxy
+         if(.not. use_max) g33_center(k) = g33_center(k)*fnxy
       enddo
+      if(use_max) then
+         call mpi_allreduce(g33_center,global_max,nnz,mpi_real8,
+     +                      mpi_max,mpi_comm_world,ierr)
+         g33_center(1:nnz) = global_max
+      else
+         call mpi_sum_z(g33_center(1),i_root,myid,nnz,1)
+      endif
 c
-c ---------- gather partial sums for g33_c
+c ------- interpolate the reduced levels to vertical cell faces
 c
-      call mpi_sum_z(g33_c(1),i_root,myid,nnz,1)
-c
-c ------- average to wf points, g33_c, g33 are defined at all z
-c         on all cpus
-c
-      g33_c(0)     = g33_c(1)
-      g33_c(nnz+1) = g33_c(1)
+      g33_center(nnz+1) = g33_center(1)
       do k=1,nnz
-         g33(k) = g33_c(k+1)*weit(k) + g33_c(k)*weitm(k)
+         vertical_weight(k) = g33_center(k+1)*weit(k) +
+     +                        g33_center(k)*weitm(k)
       enddo
-      g33(0)     = g33(1)
-      g33(nnz+1) = g33(nnz+1)
-c
+      vertical_weight(0) = vertical_weight(1)
       return
       end
 

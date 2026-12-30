@@ -13,6 +13,7 @@ c ----------------------------------------------------------------------
       integer, parameter :: iocean = 0, i3d_surf = 1, k8 = 8
       integer, parameter :: mabl_case = 1, surface_layer_case = 2
       integer :: icase = mabl_case
+      character(len=32) :: pressure_preconditioner = 'g33_mean'
       integer :: ibuoy_moist = 1
       real :: tmax = 0.0, itape = 100.0, ihst = 0.5, iviz = 2.5,
      +        checkpoint_start_time = 0.0, history_start_time = 0.0,
@@ -105,8 +106,7 @@ c ----------------------------------------------------------------------
       integer ::    ip_max, ip_ramp
       real ::       ptol, p_iter, p_err, accel_min, accel_max,
      +              accel(ip_accel),
-     +              avg_j(0:maxnz1), avg_j_i(0:maxnz1),
-     +              g33(0:maxnz1), g33_c(0:maxnz1)
+     +              avg_j(0:maxnz1)
 c ----------------------------------------------------------------------
       real, allocatable ::
      +              t11bc(:,:), t12bc(:,:), t13bc(:,:), t22bc(:,:),
