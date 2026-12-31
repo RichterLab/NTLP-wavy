@@ -1,5 +1,7 @@
       subroutine read_input_file
       use pars, zo => roughness
+      use iso_fortran_env, only: iostat_end
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
       implicit none
       include 'mpif.h'
 
@@ -25,6 +27,9 @@
       namelist /wave_params/ i_move_step,i_spec,i_dir,wave_seed,
      +                 wave_cutoff_divisor,wave_ramp_delay,
      +                 wave_ramp_duration
+      namelist /particle_params/ particles_enabled,particle_count,
+     +                 particle_radius,particle_interval,
+     +                 particle_position,particle_velocity
 
       input_path = 'params.in'
       if(command_argument_count() .gt. 0) then
@@ -54,6 +59,11 @@
       input_group = 'wave_params'
       read(input_unit,nml=wave_params,iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      input_group = 'particle_params'
+      read(input_unit,nml=particle_params,
+     +     iostat=status_code,iomsg=message)
+      if(status_code .ne. 0 .and.
+     +   (status_code .ne. iostat_end .or. particles_enabled)) go to 900
       close(input_unit)
 
       if(iti .lt. 0 .or. itmax .le. iti .or. itmax .gt. 999999)
@@ -125,6 +135,7 @@
      +   any(viz_j .lt. 0 .or. viz_j .gt. nyg1) .or.
      +   any(viz_k .lt. 0 .or. viz_k .gt. nzg1))
      +   call input_error('Visualization indices are outside the grid')
+      if(particles_enabled) call check_particle_inputs
 
 c Use the original plane locations when no selections were supplied.
       if(all(viz_i .eq. 0) .and. all(viz_j .eq. 0) .and.
@@ -142,11 +153,39 @@ c Use the original plane locations when no selections were supplied.
          write(*,nml=computational_params)
          write(*,nml=physical_params)
          write(*,nml=wave_params)
+         if(particles_enabled) write(*,nml=particle_params)
       endif
       return
   900 call input_error(trim(input_path)//' &'//trim(input_group)
      +                 //': '//trim(message))
       contains
+      subroutine check_particle_inputs
+      integer :: n
+
+      if(iflat .ne. 0)
+     +   call input_error('Seeded droplets require iflat=0')
+      if(iti .ne. 0)
+     +   call input_error('Particle checkpoint restart is unsupported')
+      if(particle_count .lt. 1 .or.
+     +   particle_count .gt. max_particle_seeds)
+     +   call input_error('particle_count must be between 1 and 32')
+      if(.not. all(ieee_is_finite([particle_radius,particle_interval,
+     +        domain_x,domain_y,domain_z,gravity])))
+     +   call input_error('Particle and domain scales must be finite')
+      if(particle_interval .le. 0.0 .or. particle_radius .le. 0.0 .or.
+     +   particle_radius .ge. 0.5*domain_z)
+     +   call input_error('Set positive particle_interval and radius.'
+     +                    //' Radius must fit between wall and lid')
+      n = particle_count
+      if(.not. all(ieee_is_finite(particle_position(:,1:n))) .or.
+     +   .not. all(ieee_is_finite(particle_velocity(:,1:n))))
+     +   call input_error('Particle seed positions and velocities '
+     +                    //'must be finite')
+      if(any(particle_position(3,1:n) .le. particle_radius) .or.
+     +   any(particle_position(3,1:n) .ge. domain_z-particle_radius))
+     +   call input_error('Particle seed centers must clear both walls')
+      end subroutine check_particle_inputs
+
       subroutine check_initial_humidity(qv)
       real, intent(in) :: qv
       if(qv .lt. 0.0 .or. qv .ge. 1.0)
@@ -291,6 +330,8 @@ c or skip a target between two completed steps.
       mhis = output_due(ihst,history_start_time)
       msave_v = output_due(iviz,viz_start_time)
       msave = output_due(itape,checkpoint_start_time)
+      if(particles_enabled)
+     +   msave_particles = output_due(particle_interval,0.0)
       latest_step_end = max(latest_step_end,step_end)
       if(msave) then
          itn=itn+1

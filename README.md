@@ -115,6 +115,53 @@ When updating an older `params.in`, remove `itstr`, `it_his`, and `it_viz`.
 Convert the old interval values from steps to seconds when choosing the
 new settings. `itmax` and `imean` still count steps.
 
+## Seeded droplets over a flat wall
+
+Particles are disabled by default. To enable a few fixed-size droplets,
+append `&particle_params` after `&wave_params` in the external `params.in`.
+Use `iflat = 0` and `i_move_step = -1`. Both profile starts and starts from
+`path_ran` are supported with `iti = 0`. Particle-enabled checkpoint
+continuation requires future particle checkpoint support.
+
+```fortran
+&particle_params
+  particles_enabled = .true.
+  particle_count = 2
+  particle_radius = 5.0e-5
+  particle_interval = 0.25
+  particle_position(:,1) = 10.0, 10.0, 1.0
+  particle_position(:,2) = 12.0, 10.0, 2.0
+  particle_velocity(:,2) = 1.0, 0.0, -0.1
+/
+```
+
+Provide one `(x,y,z)` position in meters for each seed. Seed order sets
+particle IDs. Horizontal coordinates wrap periodically, and seed centers
+must clear the wall and lid by more than one radius. Initial velocities
+default to zero and use m/s. The input supports 1 to 32 seeds with a common
+radius in meters. Adjust the example heights to fit your case.
+
+Droplets advance once per fluid step with the NTLP-flat split update.
+Position uses the old droplet velocity. Velocity uses backward Euler with
+Stokes drag, a fixed air dynamic viscosity of `1.8e-5 Pa s`, a fixed droplet
+density of `1025 kg m-3`, and downward gravity. The sampler uses Cartesian
+velocity from the completed fluid step. MPI ranks transpose the velocity
+into full-height horizontal tiles and exchange the edges and corner needed
+for local trilinear interpolation. Ranks store and advance their own droplets
+and transfer records when droplets cross tile boundaries. Below the first
+cell center, the sampled vertical velocity goes linearly to zero at the wall.
+The horizontal components there and all components above the last center use
+the nearest center values. First wall or lid contact ends a trajectory.
+
+The solver replaces `particles.nc` under `path_seed` on an enabled fresh
+start. The file contains one row per observation, with `particle_id`,
+`step`, `time`, position `x,y,z`, velocity `u,v,w`, `radius`, and `status`.
+Status values are `0` for active, `1` for wall contact, and `2` for lid
+contact. Active tracks are sampled at initialization, on the first
+completed step reaching each `particle_interval` target in model seconds,
+and at the final completed step. A contact record is written at the
+calculated crossing time regardless of the trajectory interval.
+
 ## Visualization slices
 
 The solver writes `viz.nc` in `path_seed`. Use `viz_i`, `viz_j`, and `viz_k` in

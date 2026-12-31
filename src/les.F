@@ -7,6 +7,7 @@ c
       use con_stats
       use netcdf_io, only: history_open, history_write, history_close
       use viz_io, only: viz_write, viz_close
+      use droplets, only: droplets_init, droplets_step, droplets_close
       include 'mpif.h'
 c
 c ------------- definition of internal flags
@@ -175,6 +176,7 @@ c
       if(l_root) then
          if(ihst .gt. 0) call history_open
       endif
+      if(particles_enabled) call droplets_init(it,time)
       tzero = time
       call get_dt(it)
  9000 continue
@@ -310,6 +312,10 @@ c
      +   call history_write(it)
  8999 continue
 c
+      if(particles_enabled) call droplets_step(it,time,dt,
+     +   msave_particles .or. it .ge. itmax .or.
+     +   (tmax .gt. 0.0 .and. time+dt .ge. tmax))
+c
 c Check the completed step time before get_dt updates dt.
       if(tmax .gt. 0.0 .and. time+dt .ge. tmax) then
          if(l_root) write(*,*) 'Reached tmax at ',time+dt,
@@ -336,6 +342,7 @@ c
       go to 9000
 c
 99000 continue
+      if(particles_enabled) call droplets_close
       if(l_root .and. ihst .gt. 0) call history_close
       if(l_root) call viz_close
 99001 continue
