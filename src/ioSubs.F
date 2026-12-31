@@ -1,36 +1,45 @@
       subroutine read_input_file
-      use pars, zo => roughness
+      use pars, zo => roughness, fcor => coriolis, grav => gravity,
+     +          t00 => reference_temperature, xl => domain_x,
+     +          yl => domain_y, zl => domain_z, ugcont => geostrophic_u,
+     +          vgcont => geostrophic_v, surf_p => surface_pressure
+      use con_data, only: c_c
       use iso_fortran_env, only: iostat_end
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
       implicit none
       include 'mpif.h'
 
       integer :: input_unit, status_code, ierr
+      real :: zw1
       character(len=path_length) :: input_path, message
       character(len=24) :: input_group
       namelist /step_params/ iti,itmax,tmax,itn,imean,ihst,iviz,itape,
      +                 checkpoint_start_time,history_start_time,
      +                 viz_start_time,cfl,ifix_dt,fixed_dt
       namelist /io_params/ case_inp,path_seed,path_res,path_ran
-      namelist /computational_params/ ncpu_s,idebug,iflat,ifree,
+      namelist /computational_params/ icase,ncpu_s,idebug,iflat,ifree,
      +                 isfc,ismlt,iradup,iupwnd,iskew,ibuoy,ifilt,itcut,
+     +                 ibuoy_moist,pressure_preconditioner,
      +                 isubs,ibrcl,method,iz_space,ivis0,new_vis,lpbc,
      +                 k_stab,no_pgrad,i_fft,i_sponge,viz_i,viz_j,viz_k
-      namelist /physical_params/ domain_x,domain_y,domain_z,
-     +                 first_face_height,initial_boundary_layer_height,
-     +                 zo,zos,gravity,reference_temperature,
+      namelist /physical_params/ xl,yl,zl,
+     +                 zw1,initial_boundary_layer_height,
+     +                 zo,zos,grav,t00,
      +                 surface_temperature,free_atmosphere_gradient,
-     +                 initial_specific_humidity,surface_pressure,
+     +                 initial_specific_humidity,surf_p,
      +                 free_atmosphere_humidity_gradient,
-     +                 geostrophic_u,geostrophic_v,coriolis,dpdx_con,
+     +                 ugcont,vgcont,fcor,dpdx_con,
      +                 heat_flux,spinup_heat_flux,spinup_heat_steps
       namelist /wave_params/ i_move_step,i_spec,i_dir,wave_seed,
      +                 wave_cutoff_divisor,wave_ramp_delay,
      +                 wave_ramp_duration
+      namelist /probe_params/ probe_interval,probe_start_time,
+     +                 probe_i,probe_j,height_above_wave
       namelist /particle_params/ particles_enabled,particle_count,
      +                 particle_radius,particle_interval,
      +                 particle_position,particle_velocity
 
+      zw1 = 1.0
       input_path = 'params.in'
       if(command_argument_count() .gt. 0) then
          call get_command_argument(1,input_path,status=status_code)
@@ -52,14 +61,40 @@
       read(input_unit,nml=computational_params,
      +     iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      if(icase .ne. mabl_case .and. icase .ne. surface_layer_case)
+     +   call input_error('icase must be 1 (MABL) or 2 (surface layer)')
+      select case(pressure_preconditioner)
+      case('avg_j_i','g33_mean','g33_max')
+      case default
+         call input_error('pressure_preconditioner must be avg_j_i, ' //
+     +                    'g33_mean, or g33_max')
+      end select
+      if(icase .eq. surface_layer_case) then
+         fcor = 0.0
+         dpdx_con = surface_layer_ustar**2
+      endif
       input_group = 'physical_params'
       read(input_unit,nml=physical_params,
      +     iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      if(icase .eq. surface_layer_case) then
+         if(fcor .ne. 0.0)
+     +      call input_error('icase=2 requires fcor=0')
+         if(.not. ieee_is_finite(dpdx_con))
+     +      call input_error('icase=2 requires finite dpdx_con')
+         ugcont = 0.0
+         vgcont = 0.0
+      endif
       input_group = 'wave_params'
       read(input_unit,nml=wave_params,iostat=status_code,iomsg=message)
       if(status_code .ne. 0) go to 900
+      input_group = 'probe_params'
+      read(input_unit,nml=probe_params,iostat=status_code,iomsg=message)
+      if(status_code .ne. 0 .and. status_code .ne. iostat_end) go to 900
+c The optional groups can appear in either order or be omitted.
       input_group = 'particle_params'
+      rewind(input_unit,iostat=status_code,iomsg=message)
+      if(status_code .ne. 0) go to 900
       read(input_unit,nml=particle_params,
      +     iostat=status_code,iomsg=message)
       if(status_code .ne. 0 .and.
@@ -99,27 +134,27 @@
      +   call input_error('MPI rank count is incompatible with ncpu_s')
       if(mod(nzg1,numprocs/ncpu_s) .ne. 0)
      +   call input_error('Vertical slabs must divide the grid evenly')
-      if(min(domain_x,domain_y,domain_z,first_face_height,
-     +       reference_temperature,gravity) .le. 0.0)
+      if(min(xl,yl,zl,zw1,t00,grav) .le. 0.0)
      +   call input_error('Domain and physical scales must be positive')
       if(zos .eq. -1.0) zos = zo
       if(.not. (zo .gt. 0.0 .and. zos .gt. 0.0))
      +   call input_error('zo and zos must be positive (meters)')
-      if(first_face_height .ge. domain_z)
-     +   call input_error('first_face_height must be below domain_z')
+      if(zw1 .ge. zl)
+     +   call input_error('zw1 must be below zl')
       if(isfc .ne. 0 .and. isfc .ne. 1)
      +   call input_error('isfc must be 0 (heat flux) or 1 (SST)')
-      if(surface_temperature .le. 0.0 .or.
-     +   surface_pressure .le. 0.0)
+      if(ibuoy_moist .ne. 0 .and. ibuoy_moist .ne. 1)
+     +   call input_error('ibuoy_moist must be 0 or 1')
+      if(surface_temperature .le. 0.0 .or. surf_p .le. 0.0)
      +   call input_error('Surface temperature and pressure must be >0')
       if(iti .eq. 0 .and. len_trim(path_ran) .eq. 0) then
          call check_initial_humidity(initial_specific_humidity)
          call check_initial_humidity(initial_specific_humidity +
      +        free_atmosphere_humidity_gradient *
-     +        max(0.0, domain_z - initial_boundary_layer_height))
+     +        max(0.0, zl - initial_boundary_layer_height))
       endif
       if(iflat .ne. 0 .and. iflat .ne. 2)
-     +   call input_error('ze7 supports iflat=0 or iflat=2')
+     +   call input_error('Require iflat=0 or iflat=2')
       if(i_move_step .ge. 0 .and.
      +   (i_move_step .lt. 1 .or. iflat .ne. 2))
      +   call input_error('Wave motion requires iflat=2 and a step > 0')
@@ -136,6 +171,21 @@
      +   any(viz_k .lt. 0 .or. viz_k .gt. nzg1))
      +   call input_error('Visualization indices are outside the grid')
       if(particles_enabled) call check_particle_inputs
+      if(.not. ieee_is_finite(probe_interval) .or.
+     +   .not. ieee_is_finite(probe_start_time) .or.
+     +   min(probe_interval,probe_start_time) .lt. 0.0)
+     +   call input_error('Probe output times must be nonnegative (s)')
+      if(any(probe_i .lt. 0 .or. probe_i .gt. nxg1) .or.
+     +   any(probe_j .lt. 0 .or. probe_j .gt. nyg1))
+     +   call input_error('Probe indices are outside the grid')
+      if(any(.not. ieee_is_finite(height_above_wave)) .or.
+     +   any(height_above_wave .le. 0.0 .and.
+     +       height_above_wave .ne. -1.0))
+     +   call input_error('Probe heights must be positive (meters)')
+      if(probe_interval .gt. 0.0 .and.
+     +   (all(probe_i .eq. 0) .or. all(probe_j .eq. 0) .or.
+     +    all(height_above_wave .eq. -1.0)))
+     +   call input_error('Probe output requires i, j and height lists')
 
 c Use the original plane locations when no selections were supplied.
       if(all(viz_i .eq. 0) .and. all(viz_j .eq. 0) .and.
@@ -146,6 +196,7 @@ c Use the original plane locations when no selections were supplied.
          where(viz_k .gt. nzg1) viz_k = 0
       endif
 
+      c_c%zw1 = zw1
       if(l_root) then
          write(*,*) 'Run parameters read from ',trim(input_path)
          write(*,nml=step_params)
@@ -153,6 +204,7 @@ c Use the original plane locations when no selections were supplied.
          write(*,nml=computational_params)
          write(*,nml=physical_params)
          write(*,nml=wave_params)
+         if(probe_interval .gt. 0.0) write(*,nml=probe_params)
          if(particles_enabled) write(*,nml=particle_params)
       endif
       return
@@ -162,18 +214,18 @@ c Use the original plane locations when no selections were supplied.
       subroutine check_particle_inputs
       integer :: n
 
-      if(iflat .ne. 0)
-     +   call input_error('Seeded droplets require iflat=0')
+      if(icase .ne. mabl_case .or. iflat .ne. 0)
+     +   call input_error('Seeded droplets require icase=1, iflat=0')
       if(iti .ne. 0)
      +   call input_error('Particle checkpoint restart is unsupported')
       if(particle_count .lt. 1 .or.
      +   particle_count .gt. max_particle_seeds)
      +   call input_error('particle_count must be between 1 and 32')
       if(.not. all(ieee_is_finite([particle_radius,particle_interval,
-     +        domain_x,domain_y,domain_z,gravity])))
+     +        xl,yl,zl,grav])))
      +   call input_error('Particle and domain scales must be finite')
       if(particle_interval .le. 0.0 .or. particle_radius .le. 0.0 .or.
-     +   particle_radius .ge. 0.5*domain_z)
+     +   particle_radius .ge. 0.5*zl)
      +   call input_error('Set positive particle_interval and radius.'
      +                    //' Radius must fit between wall and lid')
       n = particle_count
@@ -182,7 +234,7 @@ c Use the original plane locations when no selections were supplied.
      +   call input_error('Particle seed positions and velocities '
      +                    //'must be finite')
       if(any(particle_position(3,1:n) .le. particle_radius) .or.
-     +   any(particle_position(3,1:n) .ge. domain_z-particle_radius))
+     +   any(particle_position(3,1:n) .ge. zl-particle_radius))
      +   call input_error('Particle seed centers must clear both walls')
       end subroutine check_particle_inputs
 
@@ -200,7 +252,8 @@ c Use the original plane locations when no selections were supplied.
       end
 
       subroutine print_run_state
-      use pars, only: case,itn,nnx,nny,nnz,iflat,i_move_step,zos
+      use pars, only: case,itn,nnx,nny,nnz,iflat,i_move_step,zos,
+     +                icase,surface_layer_case,dpdx_con_z
       use con_data, only: xl,yl,zl,zw1,ugcont,vgcont,fcor,t00,zo,time
       implicit none
 
@@ -208,8 +261,14 @@ c Use the original plane locations when no selections were supplied.
      +           case,itn,time
       write(*,*) 'Grid points and domain lengths: ',nnx,nny,nnz,xl,yl,zl
       write(*,*) 'First face height, zo, and zos (m): ',zw1,zo,zos
-      write(*,*) 'Geostrophic wind, Coriolis, reference temperature: ',
-     +           ugcont,vgcont,fcor,t00
+      if(icase .eq. surface_layer_case) then
+         write(*,*) 'Streamwise acceleration and reference temp: ',
+     +              dpdx_con_z,t00
+      else
+         write(*,*)
+     +      'Geostrophic wind, Coriolis, reference temperature: ',
+     +              ugcont,vgcont,fcor,t00
+      endif
       write(*,*) 'Surface geometry and wave start step: ',iflat,
      +           i_move_step
       end
@@ -329,6 +388,7 @@ c or skip a target between two completed steps.
       step_end = time + dt
       mhis = output_due(ihst,history_start_time)
       msave_v = output_due(iviz,viz_start_time)
+      msave_probe = output_due(probe_interval,probe_start_time)
       msave = output_due(itape,checkpoint_start_time)
       if(particles_enabled)
      +   msave_particles = output_due(particle_interval,0.0)
@@ -575,7 +635,7 @@ c The native volume stores nvar+4 MPI_REAL8 values at each cell.
       expected_bytes = int(nvar+4,mpi_offset_kind)*nnx*nny*nnz*8
       if(file_bytes .ne. expected_bytes) then
          if(l_root) then
-            write(*,*) 'Incompatible ze7 volume: ',trim(volume_path)
+            write(*,*) 'Incompatible volume: ',trim(volume_path)
             write(*,*) 'Expected ',nscl,' scalars on grid ',nnx,nny,nnz
             write(*,*) 'Expected bytes: ',expected_bytes,
      +                 '; found: ',file_bytes
@@ -653,6 +713,18 @@ c
       rewind(nvelc)
       read(nvelc,err=9993) c_c, c_s, case
       close(nvelc)
+      if(icase .eq. surface_layer_case) then
+         fcor = 0.0
+         fcor_h = 0.0
+         ugcont = 0.0
+         vgcont = 0.0
+         ug(1:nnz) = 0.0
+         vg(1:nnz) = 0.0
+      endif
+c Reapply the runtime buoyancy flag to the restored reference state.
+      batag = grav/t00
+      if(ibuoy .eq. 0) batag = 0.0
+      batagk = batag*vk
 c
       if(l_root) write(6,4001) case
  4001 format(' 4001, SR. RESTART: case from restart = ',a3)

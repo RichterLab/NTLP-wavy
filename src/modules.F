@@ -11,6 +11,10 @@ c ----------------------------------------------------------------------
      +           i_fft = 1, i_dir = 1, i_sponge = 1,
      +           wave_seed = 1, wave_cutoff_divisor = 3
       integer, parameter :: iocean = 0, i3d_surf = 1, k8 = 8
+      integer, parameter :: mabl_case = 1, surface_layer_case = 2
+      integer :: icase = mabl_case
+      character(len=32) :: pressure_preconditioner = 'g33_mean'
+      integer :: ibuoy_moist = 1
       real :: tmax = 0.0, itape = 100.0, ihst = 0.5, iviz = 2.5,
      +        checkpoint_start_time = 0.0, history_start_time = 0.0,
      +        viz_start_time = 0.0
@@ -18,7 +22,7 @@ c ----------------------------------------------------------------------
      +        free_atmosphere_humidity_gradient = -3.0e-6,
      +        surface_pressure = 101325.0
       real :: domain_x = 3000.0, domain_y = 3000.0,
-     +        domain_z = 1500.0, first_face_height = 1.0,
+     +        domain_z = 1500.0,
      +        initial_boundary_layer_height = 400.0,
      +        roughness = 0.001, zos = -1.0, gravity = 9.81,
      +        reference_temperature = 290.0,
@@ -44,6 +48,9 @@ c
          integer, parameter :: maxnx = 512, maxny = 512, maxnz = 512
       integer :: viz_i(maxnx) = 0, viz_j(maxny) = 0,
      +           viz_k(maxnz) = 0
+      integer :: probe_i(maxnx) = 0, probe_j(maxny) = 0
+      real :: height_above_wave(maxnz) = -1.0,
+     +        probe_interval = 0.0, probe_start_time = 0.0
 c
 c ------------ leave following definitions as is
 c
@@ -64,7 +71,7 @@ c ----------------------------------------------------------------------
      +              kfile, jfile, ibcl, ibcu, igrdr
       integer ::    itn = 0
       logical ::    mnout, micut, mhis, msave,
-     +              l_root, l_debug, msave_v
+     +              l_root, l_debug, msave_v, msave_probe
 c ----------------------------------------------------------------------
       real    ::    windm,u1xy,v1xy,t1xy(nscl),
      +              t10xy(nscl),au13m,au23m,aut3m(nscl),tsfcm(nscl),
@@ -97,6 +104,7 @@ c ----------------------------------------------------------------------
      +              t_stage, t_stage2, t_stage3,
      +              dtalp
 c ----------------------------------------------------------------------
+      real, parameter :: surface_layer_ustar = 0.830952048
       real ::       cfl = 0.5, dpdx_con = 0.79122**2
       real ::       dpdx_con_z
 c ----------------------------------------------------------------------
@@ -104,8 +112,7 @@ c ----------------------------------------------------------------------
       integer ::    ip_max, ip_ramp
       real ::       ptol, p_iter, p_err, accel_min, accel_max,
      +              accel(ip_accel),
-     +              avg_j(0:maxnz1), avg_j_i(0:maxnz1),
-     +              g33(0:maxnz1), g33_c(0:maxnz1)
+     +              avg_j(0:maxnz1)
 c ----------------------------------------------------------------------
       real, allocatable ::
      +              t11bc(:,:), t12bc(:,:), t13bc(:,:), t22bc(:,:),
@@ -133,14 +140,43 @@ c ----------------------------------------------------------------------
       end module pars
 c ----------------------------------------------------------------------
       module moisture
+      use pars, only: ibuoy_moist
       implicit none
       private
       public :: saturation_specific_humidity, rh,
-     +          humidity_reference_state, dry_air_heat_capacity
+     +          humidity_reference_state, dry_air_heat_capacity,
+     +          buoyancy_temperature, virtual_temperature_increment,
+     +          buoyancy_scalar_flux
       real, parameter :: dry_air_gas_constant = 287.05,
      +                   dry_air_heat_capacity = 1000.0,
-     +                   molecular_weight_ratio = 0.622
+     +                   molecular_weight_ratio = 0.622,
+     +                   vapor_buoyancy_factor =
+     +                     1.0/molecular_weight_ratio - 1.0
       contains
+
+      pure elemental real function virtual_temperature_increment(
+     +                                                     theta,qv)
+      real, intent(in) :: theta,qv
+      virtual_temperature_increment = 0.0
+      if(ibuoy_moist .eq. 1) virtual_temperature_increment =
+     +                                  vapor_buoyancy_factor*theta*qv
+      end function virtual_temperature_increment
+
+      pure elemental real function buoyancy_temperature(theta,qv)
+      real, intent(in) :: theta,qv
+      buoyancy_temperature = theta +
+     +                       virtual_temperature_increment(theta,qv)
+      end function buoyancy_temperature
+
+      pure real function buoyancy_scalar_flux(heat_flux,vapor_flux,
+     +                                        theta_mid,qv_mid)
+      real, intent(in) :: heat_flux,vapor_flux,theta_mid,qv_mid
+c With a shared resistance, the product rule is exact at the midpoint.
+      buoyancy_scalar_flux = heat_flux
+      if(ibuoy_moist .eq. 1) buoyancy_scalar_flux = heat_flux +
+     +         vapor_buoyancy_factor*(qv_mid*heat_flux +
+     +                                theta_mid*vapor_flux)
+      end function buoyancy_scalar_flux
 
       pure real function saturation_vapor_pressure(temperature)
       real, intent(in) :: temperature

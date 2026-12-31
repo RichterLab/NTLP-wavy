@@ -7,6 +7,7 @@ c
       use con_stats
       use netcdf_io, only: history_open, history_write, history_close
       use viz_io, only: viz_write, viz_close
+      use probe_io, only: probe_open, probe_write, probe_close
       use droplets, only: droplets_init, droplets_step, droplets_close
       include 'mpif.h'
 c
@@ -151,6 +152,8 @@ c
          else
             if(iocean .eq. 1) then
                call randoc
+            elseif(icase .eq. surface_layer_case) then
+               call random_wt
             else
                call random
             endif
@@ -175,6 +178,7 @@ c
       endif
       if(l_root) then
          if(ihst .gt. 0) call history_open
+         if(probe_interval .gt. 0.0) call probe_open
       endif
       if(particles_enabled) call droplets_init(it,time)
       tzero = time
@@ -301,6 +305,7 @@ c
       endif
 c
       if(msave_v .and. istage .eq. 3) call viz_write(it)
+      if(msave_probe .and. istage .eq. 3) call probe_write(it)
 c
       if(mnout .and. istage .eq. 3)  then
           if(l_debug) then
@@ -345,6 +350,7 @@ c
       if(particles_enabled) call droplets_close
       if(l_root .and. ihst .gt. 0) call history_close
       if(l_root) call viz_close
+      if(l_root) call probe_close
 99001 continue
       te_mpi = mpi_wtime()
       write(6,9997) (te_mpi - ts_mpi)

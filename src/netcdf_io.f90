@@ -31,6 +31,10 @@ module netcdf_io
   integer :: vps_id
   integer :: wps_id
   integer :: tps_id
+  integer :: uwcle_id, vwcle_id
+  integer :: wctle_id, wcqle_id, wcube_id, wfour_id, tcube_id, qcube_id
+  integer :: wwle_id, wwsb_id, shrz_id, buyz_id
+  integer :: utle_id, vtle_id, uqle_id, vqle_id, utsb_id, vtsb_id, uqsb_id, vqsb_id
   integer :: uwle_id
   integer :: uwsb_id
   integer :: uw_tot_id
@@ -104,6 +108,7 @@ contains
       t_diss_on_faces = history_profile_on_faces(t_diss_id, zu_dim, zw_dim, time_dim)
       drg_zs_x_on_faces = history_profile_on_faces(drg_zs_x_id, zu_dim, zw_dim, time_dim)
       drg_zs_y_on_faces = history_profile_on_faces(drg_zs_y_id, zu_dim, zw_dim, time_dim)
+      call history_extra_profiles(zu_dim, zw_dim, time_dim, appending=.true.)
       record_index = record_index + 1
     else
       wxym_on_faces = .false.
@@ -166,6 +171,7 @@ contains
       call define_real("qxym", "kg kg-1", "Mean specific humidity", [zu_dim, time_dim], qxym_id)
       call define_real("qps", "kg2 kg-2", "Specific humidity variance", [zu_dim, time_dim], qps_id)
       call define_real("rhxym", "%", "Mean relative humidity using reference-level pressure", [zu_dim, time_dim], rhxym_id)
+      call history_extra_profiles(zu_dim, zw_dim, time_dim, appending=.false.)
       call define_real("uwle", "m2 s-2", "Resolved streamwise momentum flux", &
                        [zw_dim, time_dim], uwle_id)
       call define_real("uwsb", "m2 s-2", "Subgrid streamwise momentum flux", &
@@ -224,6 +230,61 @@ contains
       record_index = 1
     end if
   end subroutine history_open
+
+  subroutine history_extra_profiles(zu_dim, zw_dim, time_dim, appending)
+    integer, intent(in) :: zu_dim, zw_dim, time_dim
+    logical, intent(in) :: appending
+    logical :: redefining
+
+    redefining = .false.
+    call bind_profile("uwcle", "m2 s-2", "Resolved Cartesian u-w covariance", zu_dim, uwcle_id)
+    call bind_profile("vwcle", "m2 s-2", "Resolved Cartesian v-w covariance", zu_dim, vwcle_id)
+    call bind_profile("wctle", "K m s-1", "Resolved Cartesian w-potential temperature covariance", zu_dim, wctle_id)
+    call bind_profile("wcqle", "kg kg-1 m s-1", "Resolved Cartesian w-specific humidity covariance", zu_dim, wcqle_id)
+    call bind_profile("wcube", "m3 s-3", "Third central moment of vertical velocity", zu_dim, wcube_id)
+    call bind_profile("wfour", "m4 s-4", "Fourth central moment of vertical velocity", zu_dim, wfour_id)
+    call bind_profile("tcube", "K3", "Third central moment of potential temperature", zu_dim, tcube_id)
+    call bind_profile("qcube", "kg3 kg-3", "Third central moment of specific humidity", zu_dim, qcube_id)
+    call bind_profile("wwle", "m2 s-2", "Resolved vertical momentum flux through vertical coordinate faces", zw_dim, wwle_id)
+    call bind_profile("wwsb", "m2 s-2", "Subgrid vertical momentum flux through vertical coordinate faces", zw_dim, wwsb_id)
+    call bind_profile("utle", "K m s-1", "Resolved streamwise potential temperature flux", zu_dim, utle_id)
+    call bind_profile("vtle", "K m s-1", "Resolved spanwise potential temperature flux", zu_dim, vtle_id)
+    call bind_profile("uqle", "kg kg-1 m s-1", "Resolved streamwise vapor flux", zu_dim, uqle_id)
+    call bind_profile("vqle", "kg kg-1 m s-1", "Resolved spanwise vapor flux", zu_dim, vqle_id)
+    call bind_profile("utsb", "K m s-1", "Subgrid streamwise potential temperature flux", zu_dim, utsb_id)
+    call bind_profile("vtsb", "K m s-1", "Subgrid spanwise potential temperature flux", zu_dim, vtsb_id)
+    call bind_profile("uqsb", "kg kg-1 m s-1", "Subgrid streamwise vapor flux", zu_dim, uqsb_id)
+    call bind_profile("vqsb", "kg kg-1 m s-1", "Subgrid spanwise vapor flux", zu_dim, vqsb_id)
+    call bind_profile("shrz", "m2 s-3", "Shear production of subgrid turbulent kinetic energy", zu_dim, shrz_id)
+    call bind_profile("buyz", "m2 s-3", "Subgrid buoyancy production", zw_dim, buyz_id)
+    if (redefining) call check(nf90_enddef(ncid))
+
+  contains
+
+    subroutine bind_profile(name, units, description, level_dim, varid)
+      character(len=*), intent(in) :: name, units, description
+      integer, intent(in) :: level_dim
+      integer, intent(out) :: varid
+      integer :: status
+
+      if (appending) then
+        status = nf90_inq_varid(ncid, name, varid)
+        if (status /= nf90_enotvar) then
+          call check(status)
+          if (history_profile_on_faces(varid, zu_dim, zw_dim, time_dim) .neqv. (level_dim == zw_dim)) &
+            call fail('Unexpected vertical grid for '//name//'. Use a new history file.')
+          return
+        end if
+        if (.not. redefining) then
+          ! New profiles retain NetCDF fill values in earlier records.
+          call check(nf90_redef(ncid))
+          redefining = .true.
+        end if
+      end if
+      call define_real(name, units, description, [level_dim, time_dim], varid)
+    end subroutine bind_profile
+
+  end subroutine history_extra_profiles
 
   subroutine history_variables
     call check(nf90_inq_varid(ncid, "time", time_id))
@@ -285,6 +346,8 @@ contains
     use pars, only: nnz, iqv, p_iter, p_err, eavg, surface_pressure
     use con_data, only: time, dt, utau, uwsfc, vwsfc, drg_x, drg_y, zi, wtsfc, tsfcc, grav, t00
     use con_stats, only: zz, divz, uxym, vxym, wxym, txym, ups, vps, wps, tps, &
+                         uwcle, vwcle, wctle, wcube, wfour, tcube, &
+                         wwle, wwsb, utle, vtle, utsb, vtsb, shrz, buyz, &
                          uwle, uwsb, uw_tot, vwle, vwsb, vw_tot, wtle, wtsb, wt_tot, &
                          uwsb_surface, vwsb_surface, wtsb_surface, rhxym, &
                          drg_z_x, drg_z_y, drg_zs_x, drg_zs_y, englez, &
@@ -327,7 +390,27 @@ contains
     call put_profile(qxym_id, txym(1:nnz,iqv))
     call put_profile(qps_id, tps(1:nnz,iqv))
     call put_profile(rhxym_id, rhxym(1:nnz))
+    call put_profile(uwcle_id, uwcle(1:nnz))
+    call put_profile(vwcle_id, vwcle(1:nnz))
+    call put_profile(wctle_id, wctle(1:nnz,1))
+    call put_profile(wcqle_id, wctle(1:nnz,iqv))
+    call put_profile(wcube_id, wcube(1:nnz))
+    call put_profile(wfour_id, wfour(1:nnz))
+    call put_profile(tcube_id, tcube(1:nnz,1))
+    call put_profile(qcube_id, tcube(1:nnz,iqv))
+    call put_profile(utle_id, utle(1:nnz,1))
+    call put_profile(vtle_id, vtle(1:nnz,1))
+    call put_profile(uqle_id, utle(1:nnz,iqv))
+    call put_profile(vqle_id, vtle(1:nnz,iqv))
+    call put_profile(utsb_id, utsb(1:nnz,1))
+    call put_profile(vtsb_id, vtsb(1:nnz,1))
+    call put_profile(uqsb_id, utsb(1:nnz,iqv))
+    call put_profile(vqsb_id, vtsb(1:nnz,iqv))
+    call put_profile(shrz_id, shrz(1:nnz))
+    call put_profile(buyz_id, [real(nf90_fill_double), buyz(1:nnz)])
     ! The no-through-flow condition makes the resolved surface flux zero.
+    call put_profile(wwle_id, [0.0, wwle(1:nnz)])
+    call put_profile(wwsb_id, [real(nf90_fill_double), wwsb(1:nnz)])
     call put_profile(uwle_id, [0.0, uwle(1:nnz)])
     call put_profile(uwsb_id, [uwsb_surface, uwsb(1:nnz)])
     call put_profile(uw_tot_id, [uwsb_surface, uw_tot(1:nnz)])

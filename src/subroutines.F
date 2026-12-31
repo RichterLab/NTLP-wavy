@@ -654,7 +654,7 @@ c                account for box height
 c
 c     t_ref      = 0.0
 c
-      dpdx_con_z = dpdx_con/zl
+      if(icase .eq. surface_layer_case) dpdx_con_z = dpdx_con/zl
 c
 c -------------------- specify cooling rate and initial
 c                      temperature even for restarts
@@ -903,7 +903,7 @@ c     xkmax  = dzu(izp1)*dzu(izp1)/(5.0*dt)
       else
          call suft(it)
       endif
-      if(qstar(1) .eq. 0.) then
+      if(zol .eq. 0.0) then
          zeta = 0.0
       else
          zeta = abs(z(1))/amonin
@@ -1019,7 +1019,7 @@ c
       include 'mpif.h'
       integer istatus(mpi_status_size)
 c
-      parameter(js = 7, ns = 3, nstat = js + ns*nscl)
+      parameter(js = 8, ns = 3, nstat = js + ns*nscl)
       real stat(1:nnz,nstat), surface_flux(2+nscl)
 c
 c ------ temp arrays to hold rhs from step n-1 and
@@ -1101,6 +1101,7 @@ c
            stat(k,5) = triz(k)
            stat(k,6) = shrz(k)
            stat(k,7) = t_diss(k)
+           stat(k,8) = buyz(k)
         enddo
         m1 = js
         m2 = js + nscl
@@ -1130,7 +1131,7 @@ c
            enddo
         enddo
         do k=1,nnz
-           buyz(k) = batag*wtsb(k,1)
+           buyz(k) = batag*wtsb(k,1) + stat(k,8)
         enddo
 c
 c -------- end if block
@@ -1338,6 +1339,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: buoyancy_temperature
 c
       real fntd(nnx,iys:iye,izs:ize)
       real fnt1(nnx,iys:iye), fnt2(nnx,iys:iye), fnt3(nnx,iys:iye)
@@ -1373,22 +1375,23 @@ c
       km1 = k - 1
       kp1 = k + 1
 c
-c ------------ geostrophic wind
+c ------------ large-scale pressure-gradient forcing
 c
-      u_geo = -fcor*vg(k)
-      v_geo =  fcor*(ug(k)-ugal)
-c
-c ----------- for wind tunnel type simulations, account for box height
-c
-c     u_geo = dpdx_con_z
-c     v_geo = 0.0
+      if(icase .eq. surface_layer_case) then
+         u_geo = dpdx_con_z
+         v_geo = 0.0
+      else
+         u_geo = -fcor*vg(k)
+         v_geo =  fcor*(ug(k)-ugal)
+      endif
 c
       do j=iys,iye
       do i=1,nnx
 c
 c ----------- boussinesq approximation for buoyancy (no hydro static piece)
 c
-         w_buy = batag*(t(i,j,1,k) - t00)
+         w_buy = batag*(buoyancy_temperature(t(i,j,1,k),
+     +                                      t(i,j,iqv,k)) - t00)
 c
 c ------------ coriolis, vertical and horizontal components
 c
@@ -2171,11 +2174,13 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: virtual_temperature_increment
 c
       real fnt1(nnx,iys:iye), fntd(nnx,iys:iye,izs:ize)
       real tx(nnx,iys:iye,izs-1:ize+1), ty(nnx,iys:iye,izs-1:ize+1)
       real flux_u(nnx,iys:iye), flux_l(nnx,iys:iye)
       real tflx(nnx,iys:iye,3,2), scl_g(nnx,iys:iye,3)
+      logical :: save_sgs_buoyancy
 c
 c --------- set sign for ocean simulations that use monotone
 c
@@ -2318,6 +2323,8 @@ c
       do k=izs,ize
          kp1 = k + 1
          km1 = k - 1
+         save_sgs_buoyancy = istep .eq. 1 .and. iscl .eq. 1
+         if(save_sgs_buoyancy) buyz(k) = 0.0
          do n=1,3
          do j=iys,iye
          do i=1,nnx
@@ -2352,6 +2359,24 @@ c
      +                       (tflx_up - tflx_lo)*dzw_i(k)
          enddo
          enddo
+c
+c Add the SGS flux of the virtual-temperature increment at this face.
+         if(save_sgs_buoyancy .and. ibuoy_moist .eq. 1 .and.
+     +      ibuoy .ne. 0) then
+            do j=iys,iye
+            do i=1,nnx
+               qtheta_up = virtual_temperature_increment(
+     +                                  t(i,j,1,kp1),t(i,j,iqv,kp1))
+               qtheta_lo = virtual_temperature_increment(
+     +                                  t(i,j,1,k),t(i,j,iqv,k))
+               gm_z = weit(k)*gm(i,j,kp1,4) + weitm(k)*gm(i,j,k,4)
+               fac = weit(k)*vis_s(i,j,kp1) + weitm(k)*vis_s(i,j,k)
+               buyz(k) = buyz(k) -
+     +                   fac*(qtheta_up-qtheta_lo)*dzu_i(kp1)*gm_z
+            enddo
+            enddo
+            buyz(k) = batag*buyz(k)*fnxy
+         endif
 c
 c -------- save SGS fluxes for printout, gather sums on exit
 c
@@ -2619,6 +2644,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      use moisture, only: buoyancy_temperature
 c
       real ex(nnx,iys:iye,izs-1:ize+1), ey(nnx,iys:iye,izs-1:ize+1)
       real fnt1(nnx,iys:iye), fntd(nnx,iys:iye,izs:ize)
@@ -2666,8 +2692,13 @@ c
          do j=iys,iye
          do i=1,nnx
             alk(i,j) = dslk*rj3(i,j)
-            tup  = w1*t(i,j,1,kp1) + w1m*t(i,j,1,k)
-            tlo  = w2*t(i,j,1,k) + w2m*t(i,j,1,km1)
+            theta_c = buoyancy_temperature(t(i,j,1,k),t(i,j,iqv,k))
+            theta_u = buoyancy_temperature(t(i,j,1,kp1),
+     +                                     t(i,j,iqv,kp1))
+            theta_l = buoyancy_temperature(t(i,j,1,km1),
+     +                                     t(i,j,iqv,km1))
+            tup  = w1*theta_u + w1m*theta_c
+            tlo  = w2*theta_c + w2m*theta_l
             stab = gm(i,j,k,4)*batag*(tup - tlo)*dzw_i(k)
             if(stab .gt. stabmin) then
               als = stab_c*sqrt(e(i,j,k)/stab)
@@ -2915,15 +2946,23 @@ c
          do j=iys,iye
          do i=1,nnx
             fac   = weit(k)*vis_s(i,j,kp1) + weitm(k)*vis_s(i,j,k)
-            tzet  = (t(i,j,1,kp1) - t(i,j,1,k))*dzu_i(kp1)
+            theta_c = buoyancy_temperature(t(i,j,1,k),t(i,j,iqv,k))
+            theta_u = buoyancy_temperature(t(i,j,1,kp1),
+     +                                     t(i,j,iqv,kp1))
+            tzet = (theta_u - theta_c)*dzu_i(kp1)
             r5(i,j,k) = r5(i,j,k) - fac*tzet*batag*gm(i,j,k,1)
          enddo
          enddo
       else
          do j=iys,iye
          do i=1,nnx
-            tup   = weit(k)*t(i,j,1,kp1) + weitm(k)*t(i,j,1,k)
-            tlo   = weit(km1)*t(i,j,1,k) + weitm(km1)*t(i,j,1,km1)
+            theta_c = buoyancy_temperature(t(i,j,1,k),t(i,j,iqv,k))
+            theta_u = buoyancy_temperature(t(i,j,1,kp1),
+     +                                     t(i,j,iqv,kp1))
+            theta_l = buoyancy_temperature(t(i,j,1,km1),
+     +                                     t(i,j,iqv,km1))
+            tup = weit(k)*theta_u + weitm(k)*theta_c
+            tlo = weit(km1)*theta_c + weitm(km1)*theta_l
             tzet  = (tup - tlo)*dzw_i(k)
             r5(i,j,k) = r5(i,j,k) - vis_s(i,j,k)*tzet*batag*gm(i,j,k,1)
          enddo
@@ -3071,8 +3110,9 @@ c
       use fftwk
       use con_data
       use con_stats
+      real vertical_weight(0:nnz)
 c
-      call get_avg_j
+      call get_avg_j(vertical_weight)
 c
       do k=izs-1,ize+1
          do j=iys,iye
@@ -3090,7 +3130,7 @@ c
          p_err = 0.0
          call build_rhs(ip_iter)
          call div_flux_vel
-         call pressure
+         call pressure(vertical_weight)
          call build_rhs(ip_iter)
       else
 c
@@ -3101,8 +3141,8 @@ c
             ip_iter = ip_iter + 1
             call build_rhs(ip_iter)
             call div_flux_vel
-            call precon_p(ip_iter)
-            call pressure
+            call precon_p(ip_iter,vertical_weight)
+            call pressure(vertical_weight)
 c           call dealias_p
             call update_p(istage,ip_iter,ip_con)
          if(ip_iter .lt. ip_max .and. ip_con .eq. 0) go to 1
@@ -3567,12 +3607,9 @@ c
       return
       end
 
-      subroutine get_avg_j
+      subroutine get_avg_j(vertical_weight)
 c
-c ------- compute the average of (1/J,J, g33) for use in preconditioner
-c         metrics are at the new time?
-c
-c ------------ metric definitions
+c ------- build horizontal and vertical preconditioner coefficients
 c
 c     gm(.,.,.,1)  = z_zeta = 1/J
 c     gm(.,.,.,2)  = zeta_x = - z_xi*J
@@ -3580,80 +3617,81 @@ c     gm(.,.,.,3)  = zeta_y = - z_eta*J
 c     gm(.,.,.,4)  = zeta_z = 1/z_zeta = J
 c
       use pars
-      use fields
-      use fftwk
-      use con_data
-      use con_stats
+      use fields, only: gm
+      use con_data, only: fnxy
+      implicit none
+      include 'mpif.h'
+      real, intent(out) :: vertical_weight(0:nnz)
+      real :: g33_center(nnz+1), global_max(nnz), fac, metric
+      integer :: i,j,k,ierr
+      logical :: use_max
 c
-c --------- 1/J values stored at cell centers
+c ------- horizontally average 1/J at cell centers
 c
-      do k=0,nnz+1
-         avg_j(k) = 0.0
-         g33_c(k) = 0.0
-      enddo
+      avg_j(1:nnz) = 0.0
       do k=izs,ize
          do j=iys,iye
          do i=1,nnx
-c           avg_j(k) = avg_j(k) + gm2(i,j,k,1)
             avg_j(k) = avg_j(k) + gm(i,j,k,1)
          enddo
          enddo
          avg_j(k) = avg_j(k)*fnxy
       enddo
-c
-c ---------- gather partial sums for avg_j
-c
       call mpi_sum_z(avg_j(1),i_root,myid,nnz,1)
-c
-c ---------- now 1/J values stored at cell faces
-c
       avg_j(0)     = avg_j(1)
       avg_j(nnz+1) = avg_j(nnz)
-      do k=1,nnz
-         fac        = avg_j(k+1)*weit(k) + avg_j(k)*weitm(k)
-         avg_j_i(k) = 1.0/fac
-      enddo
-      avg_j_i(0)     = 1.0/avg_j(1)
-      avg_j_i(nnz+1) = 1.0/avg_j(nnz)
 c
-c     write(nprt,1001) (k,avg_j(k),avg_j_i(k),k=0,nnz+1)
-c1001 format(' 1000 get_avg_j ',/,
-c    +       ' k ',5x,' avg j',5x,' avg j_i ',/,
-c    +       (i5,2e15.6))
+c ------- invert the interpolated mean layer stretch for avg_j_i
 c
-c --------- get average g33 at cell faces
+      if(pressure_preconditioner .eq. 'avg_j_i') then
+         do k=1,nnz
+            fac = avg_j(k+1)*weit(k) + avg_j(k)*weitm(k)
+            vertical_weight(k) = 1.0/fac
+         enddo
+         vertical_weight(0) = 1.0/avg_j(1)
+         return
+      endif
 c
+c ------- reduce the local metric at each center level
+c
+      use_max = pressure_preconditioner .eq. 'g33_max'
+      g33_center(1:nnz) = 0.0
       do k=izs,ize
          do j=iys,iye
          do i=1,nnx
-            fac  = (gm(i,j,k,2)*gm(i,j,k,4))**2 +
-     +             (gm(i,j,k,3)*gm(i,j,k,4))**2 +
-     +             (gm(i,j,k,4)*gm(i,j,k,4))**2
-            g33_c(k) = g33_c(k) + fac*gm(i,j,k,1)
+            fac = (gm(i,j,k,2)*gm(i,j,k,4))**2 +
+     +            (gm(i,j,k,3)*gm(i,j,k,4))**2 +
+     +            (gm(i,j,k,4)*gm(i,j,k,4))**2
+            metric = fac*gm(i,j,k,1)
+            if(use_max) then
+               g33_center(k) = max(g33_center(k),metric)
+            else
+               g33_center(k) = g33_center(k) + metric
+            endif
          enddo
          enddo
-         g33_c(k) = g33_c(k)*fnxy
+         if(.not. use_max) g33_center(k) = g33_center(k)*fnxy
       enddo
+      if(use_max) then
+         call mpi_allreduce(g33_center,global_max,nnz,mpi_real8,
+     +                      mpi_max,mpi_comm_world,ierr)
+         g33_center(1:nnz) = global_max
+      else
+         call mpi_sum_z(g33_center(1),i_root,myid,nnz,1)
+      endif
 c
-c ---------- gather partial sums for g33_c
+c ------- interpolate the reduced levels to vertical cell faces
 c
-      call mpi_sum_z(g33_c(1),i_root,myid,nnz,1)
-c
-c ------- average to wf points, g33_c, g33 are defined at all z
-c         on all cpus
-c
-      g33_c(0)     = g33_c(1)
-      g33_c(nnz+1) = g33_c(1)
+      g33_center(nnz+1) = g33_center(1)
       do k=1,nnz
-         g33(k) = g33_c(k+1)*weit(k) + g33_c(k)*weitm(k)
+         vertical_weight(k) = g33_center(k+1)*weit(k) +
+     +                        g33_center(k)*weitm(k)
       enddo
-      g33(0)     = g33(1)
-      g33(nnz+1) = g33(nnz+1)
-c
+      vertical_weight(0) = vertical_weight(1)
       return
       end
 
-      subroutine precon_p(ip_iter)
+      subroutine precon_p(ip_iter,vertical_weight)
 c
 c -------- evaluate the preconditioner at the last iteration
 c          for p, p_old has last iteration
@@ -3665,6 +3703,7 @@ c
       use con_data
       use con_stats
 c
+      real, intent(in) :: vertical_weight(0:nnz)
       real fnt1(nnx,iys:iye,izs:ize)
 c
       gami   = 1.0/dtgama
@@ -3719,11 +3758,8 @@ c
       do k=max(izs,2),ize
          kp1    = k + 1
          km1    = k - 1
-c        facu_i = avg_j_i(k)
-c        facl_i = avg_j_i(km1)
-c
-         facu_i = g33(k)
-         facl_i = g33(km1)
+         facu_i = vertical_weight(k)
+         facl_i = vertical_weight(km1)
          do j=iys,iye
          do i=1,nnx
             dpdz_u = facu_i*(p_old(i,j,kp1) - p_old(i,j,k))*dzu_i(kp1)
@@ -3735,9 +3771,7 @@ c
       if(izs == 1) then
          k      = izs
          kp1    = izs + 1
-c        facu_i = avg_j_i(k)
-c
-         facu_i = g33(k)
+         facu_i = vertical_weight(k)
          do j=iys,iye
          do i=1,nnx
             dpdz_u   = facu_i*(p_old(i,j,kp1) - p_old(i,j,k))*dzu_i(kp1)
@@ -4060,7 +4094,7 @@ c
       return
       end
 
-      subroutine pressure
+      subroutine pressure(vertical_weight)
 c
 c -------- solve for fluctuating pressure using a matrix transpose
 c          across mpi tasks and tridiagonal solver.
@@ -4075,6 +4109,7 @@ c
       use fftwk
       use con_data
       use con_stats
+      real, intent(in) :: vertical_weight(0:nnz)
       real pfft(nny,jxs:jxe,izs-1:ize+1)
       real pt(0:nnz+1,jxs:jxe,jys:jye)
       real ptopfft(nny,jxs:jxe,1:2)
@@ -4105,7 +4140,7 @@ c
       call xtoz_trans(pfft,pt,nny,nnz,jys,jye,jy_s,jy_e,
      +                jxs,jxe,izs,ize,iz_s,iz_e,myid,ncpu_s,
      +                numprocs)
-      call solve_trid(pt, ptopfft)
+      call solve_trid(pt,ptopfft,vertical_weight)
 c
 c ------------- transpose back
 c
@@ -4152,7 +4187,7 @@ c
       return
       end
 
-      subroutine solve_trid(pt, ptop)
+      subroutine solve_trid(pt,ptop,vertical_weight)
 c
 c --------- tridiagonal solver. odd order for ptop, ptop2
 c           because of 2d-fft
@@ -4161,6 +4196,7 @@ c
       use con_data
       use con_stats
 c
+      real, intent(in) :: vertical_weight(0:nnz)
       real ptop(nny,jxs:jxe,1:2)
       real pt(0:nnz+1,jxs:jxe,jys:jye)
       real aa(nnz,jxs:jxe),bb(nnz,jxs:jxe),
@@ -4168,11 +4204,8 @@ c
       real fac_u(nnz), fac_l(nnz), fac_a(nnz)
 c
       do iz=1,nnz
-c        fac_u(iz) = avg_j_i(iz)/(dzw(iz)*dzu(iz+1))
-c        fac_l(iz) = avg_j_i(iz-1)/(dzw(iz)*dzu(iz))
-c
-         fac_u(iz) = g33(iz)/(dzw(iz)*dzu(iz+1))
-         fac_l(iz) = g33(iz-1)/(dzw(iz)*dzu(iz))
+         fac_u(iz) = vertical_weight(iz)/(dzw(iz)*dzu(iz+1))
+         fac_l(iz) = vertical_weight(iz-1)/(dzw(iz)*dzu(iz))
          fac_a(iz) = fac_l(iz) + fac_u(iz)
       enddo
 c
@@ -5544,7 +5577,6 @@ c
       yl = domain_y
       zl = domain_z
       zi = initial_boundary_layer_height
-      zw1 = first_face_height
       if(iz_space .eq. 4) zl = zl + zw1
 c
       time     = 0.0
@@ -5635,6 +5667,8 @@ c     ugcont = ugcont - ugal
 c ----------- set surface friction velocity here and in sr. sufto
 c        utau = 4.29e-03
          utau = 7.00e-03
+      elseif(icase .eq. surface_layer_case) then
+         utau = surface_layer_ustar
       else
          ufree = 0.07*(abs(batag*qstar(1)*dzw(1)))**(1./3.)
 c
@@ -7117,16 +7151,15 @@ CHECK
 c
 c     izi = (50*nnz)/100
 c
-      izi = 100
+      izi = min(100,nnz)
       zi  = z(izi)
 c
-      ustar_gues = 0.79122
-      ustar_vk   = ustar_gues/vk
+      ustar_vk = surface_layer_ustar/vk
       do iz=izs,ize
          do iy=iys,iye
          do ix=1,nnx
             u(ix,iy,iz) = ustar_vk*
-     +                    alog((zgrid_u(ix,iy,iz) - bndy(ix,iy))/zo)
+     +                    alog(zgrid_u(ix,iy,iz)/zo + 1.0)
             v(ix,iy,iz) = 0.0
             w(ix,iy,iz) = 0.0
             e(ix,iy,iz) = 0.0
@@ -7174,7 +7207,7 @@ c             that we have motions at first time step
 c             made dimensionless by ustar
 c
          ampv = 3.000
-         ampt = 0.30
+         ampt = 0.90
 c
 c ------- simple random field scaled between -0.5 and 0.5
 c
@@ -7213,6 +7246,8 @@ c
             u(ix,iy,iz)   = u(ix,iy,iz) - psiy(ix,iy,izs)*facv
             v(ix,iy,iz)   = v(ix,iy,iz) + psix(ix,iy)*facv
             t(ix,iy,1,iz) = t(ix,iy,1,iz) + psi(ix,iy)*ampt
+            uf(ix,iy,iz)  = u(ix,iy,iz)
+            vf(ix,iy,iz)  = v(ix,iy,iz)
          enddo
          enddo
          endif
@@ -7970,7 +8005,8 @@ c
       use fields
       use con_data
       use con_stats
-      use moisture, only: rh,humidity_reference_state
+      use moisture, only: rh,humidity_reference_state,
+     +                    virtual_temperature_increment
       include 'mpif.h'
       integer istatus(mpi_status_size)
 c
@@ -7978,7 +8014,7 @@ c ------- indices for indexing array stat(.,.)
 c         js = number of non-scalar stats
 c         ns = number of scalar stats
 c
-      parameter(js = 18, ns = 6, nstat = js + ns*nscl)
+      parameter(js = 21, ns = 6, nstat = js + ns*nscl)
       real stat(1:nnz,nstat), buf(4)
       real :: level_pressure, exner_factor
 c
@@ -8000,6 +8036,9 @@ c          stat(.,15) = x form drag at zw correlated with surface [p(z)*z_xi(1)]
 c          stat(.,16) = y form drag at zw correlated with surface [p(z)*z_eta(1)]
 c          stat(.,17) = resolved w*w_f flux at zw = wwle
 c          stat(.,18) = relative humidity at zu
+c          stat(.,19) = flux of virtual-temperature increment
+c          stat(.,20) = face velocity, for removing mean transport
+c          stat(.,21) = virtual-temperature increment at the face
 c          stat(.,m1) = resolved scalar flux w_ft at zw = wtle
 c          stat(.,m2) = resolved scalar flux u_ft at zu = utle
 c          stat(.,m3) = resolved scalar flux v_ft at zu = vtle
@@ -8104,6 +8143,35 @@ c ----- RH from local q and temperature at reference-level pressure.
          do i=1,nnx
             stat(k,18) = stat(k,18) + rh(t(i,j,iqv,k),
      +                       t(i,j,1,k)*exner_factor,level_pressure)
+         enddo
+         enddo
+      endif
+c
+c ----- Resolved vapor buoyancy flux at the same faces as wtle.
+      if(ibuoy_moist .eq. 1 .and. ibuoy .ne. 0) then
+         do j=iys,iye
+         do i=1,nnx
+            qtheta_c = virtual_temperature_increment(
+     +                                  t(i,j,1,k),t(i,j,iqv,k))
+            qtheta_u = virtual_temperature_increment(
+     +                                  t(i,j,1,kp1),t(i,j,iqv,kp1))
+            wflx = wf(i,j,k)
+            if(iupwnd .ne. 1 .or. k .eq. nnz) then
+               qtheta_face = 0.5*(qtheta_c + qtheta_u)
+            elseif(sgn*wflx .ge. 0.0) then
+               qtheta_l = virtual_temperature_increment(
+     +                                  t(i,j,1,km1),t(i,j,iqv,km1))
+               qtheta_face = qtheta_c +
+     +                       rlim(qtheta_u,qtheta_c,qtheta_l)
+            else
+               qtheta_uu = virtual_temperature_increment(
+     +                                  t(i,j,1,kp2),t(i,j,iqv,kp2))
+               qtheta_face = qtheta_u +
+     +                       rlim(qtheta_c,qtheta_u,qtheta_uu)
+            endif
+            stat(k,19) = stat(k,19) + wflx*qtheta_face
+            stat(k,20) = stat(k,20) + wflx
+            stat(k,21) = stat(k,21) + qtheta_face
          enddo
          enddo
       endif
@@ -8214,6 +8282,8 @@ c
          wctle(k,l)  = stat(k,m6+l)*fnxy
          wt_tot(k,l) = wtle(k,l) + wtsb(k,l)
       enddo
+      t_buoy(k) = batag*(wtle(k,1) +
+     +            fnxy*(stat(k,19) - fnxy*stat(k,20)*stat(k,21)))
       enddo
 c
 c ---------- drag at first zu grid point
@@ -8300,7 +8370,6 @@ c
          t_tran(k)  = t_wq(k) + t_wp(k) + t_tau(k)
          t_rprod(k) = -(dudz*uwle(k) + dvdz*vwle(k))
          t_sprod(k) =  (dudz*uwsb(k) + dvdz*vwsb(k))
-         t_buoy(k)  =  batag*wtle(k,1)
 c
       enddo
 c

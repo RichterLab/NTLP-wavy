@@ -29,6 +29,8 @@ the run directory.
 `ncpu_s` sets the number of MPI ranks per horizontal slab. The total rank
 count must be a multiple of `ncpu_s`, and the slabs must divide the vertical
 grid evenly. The mesh is built at Peter's 512 × 512 × 512 size.
+In `&physical_params`, `zw1` sets the first vertical face height of the
+reference grid in meters and defaults to `1.0`.
 
 For a wave ramp from flat turbulence, set `path_ran` to a flat ze7 volume
 generated with temperature and humidity on the same grid and domain.
@@ -52,13 +54,40 @@ The standard run log goes to stdout. Set `idebug = 1` in
 for each MPI rank in `path_seed`. The default `idebug = 0` skips those
 per-rank files.
 
+## ra6 surface layer
+
+Set `icase = 2` in `&computational_params` for the pressure-driven surface
+layer. The solver applies `dpdx_con / zl` as a streamwise acceleration and
+uses the wind-tunnel profile for a fresh start. `fcor` defaults to zero in
+this mode. Set `ibuoy = 0` to match Peter's `ra6` buoyancy setting. The
+default `icase = 1` uses geostrophic forcing for `ze7`.
+
+For Peter's `ra6` grid, set `nzg1 = maxnz = 128` in `src/modules.F` and
+rebuild on the cluster. The horizontal counts are 512 in both cases. Use
+`nzg1 = maxnz = 512` for a `ze7` build.
+
+Start `ra6` with `iflat = 0`, `i_move_step = -1`, and both input volume
+paths blank. After the flat flow has developed, point the wave-run input's
+`path_ran` at a saved flat volume from that build. Set `iflat = 2`,
+`i_move_step = 1`, `spinup_heat_steps = 0`, and `wave_cutoff_divisor = 9`.
+Use separate output directories for the flat run and the wave ramp.
+
+## Pressure preconditioner
+
+Set `pressure_preconditioner` in `&computational_params` for either `icase`.
+`'g33_mean'` is the default and uses the horizontal mean of the metric at
+each vertical level. `'g33_max'` uses the horizontal maximum, as in
+Peter's `tb6`. Both reduce the metric at cell centers before interpolating
+to faces. Use `'avg_j_i'` for the original `ra6` coefficient based on the
+mean layer stretch.
+
 ## Humidity and surface exchange
 
 The second transported scalar is specific humidity in kg/kg. For a flat
 start, `initial_specific_humidity` sets the value below
 `initial_boundary_layer_height`. Above that height the initial profile
 uses `free_atmosphere_humidity_gradient` in (kg/kg)/m. Set
-`surface_pressure` in Pa for saturation and the reference-pressure RH
+`surf_p` in Pa for saturation and the reference-pressure RH
 diagnostic. The standard `iradup = 0` lid extrapolates the horizontal-mean
 gradient from the top two interior levels separately for each scalar.
 
@@ -70,8 +99,13 @@ both modes, the wall model computes vapor flux from saturation at the
 resulting local wall temperature. Set `zo` in `&physical_params` for
 momentum roughness and `zos` for the shared heat and vapor roughness,
 both in meters. `zo` replaces the former `roughness` input. If `zos` is
-omitted, it takes the value of `zo`. Humidity is transported as a passive
-scalar, and the buoyancy and stability terms use potential temperature.
+omitted, it takes the value of `zo`.
+
+`ibuoy_moist = 1` in `&computational_params` is the default and uses virtual
+potential temperature for vertical momentum, surface stability, and
+SGS and resolved TKE buoyancy. Set it to `0` for temperature-only
+buoyancy while retaining humidity transport and vapor exchange at the
+wall. `ibuoy = 0` disables buoyancy in either mode.
 
 The solver requires two-scalar volumes for `path_ran` and `path_res`.
 Generate a new flat spin-up volume with this solver before the wave ramp.
@@ -80,8 +114,8 @@ Use new output directories for the two runs. Humidity diagnostics in
 humidity `rhxym`, and vapor flux profiles `wqle`, `wqsb`, and `wq_tot`.
 Surface diagnostics are `tsfc`, `wtsfc`, `qsfc`, and `wqsfc`.
 The air temperature profile `tempxym` and both RH diagnostics use a dry-adiabatic
-hydrostatic reference profile anchored at `reference_temperature` and
-`surface_pressure` at zero height. `txym` holds potential temperature.
+hydrostatic reference profile anchored at `t00` and `surf_p` at zero
+height. `txym` holds potential temperature.
 `viz.nc` includes `qv` and `rh` slices for each selected orientation.
 Both files report relative humidity in percent.
 
@@ -119,7 +153,8 @@ new settings. `itmax` and `imean` still count steps.
 
 Particles are disabled by default. To enable a few fixed-size droplets,
 append `&particle_params` after `&wave_params` in the external `params.in`.
-Use `iflat = 0` and `i_move_step = -1`. Both profile starts and starts from
+If `&probe_params` is also present, either optional group can come first.
+Use `icase = 1`, `iflat = 0`, and `i_move_step = -1`. Both profile starts and starts from
 `path_ran` are supported with `iti = 0`. Particle-enabled checkpoint
 continuation requires future particle checkpoint support.
 
@@ -177,6 +212,37 @@ the moving grid at fixed `zeta`. `surface_height` gives the waterline, and
 `z_face_*` gives the upper-face heights used for grid speed and vertical
 flux velocity. A restart can append to an existing `viz.nc` when the grid and
 slice selections match and the file ends at or before the checkpoint step.
+
+## Fixed-height probes
+
+To write `cm1out_probe.nc` in `path_seed`, add `&probe_params` after
+`&wave_params` in `params.in`.
+
+```fortran
+&probe_params
+  probe_interval = 1.0         ! Shared sampling interval in model seconds.
+  probe_start_time = 0.0      ! Optional earliest output time in seconds.
+  probe_i = 10, 30             ! One-based x indices.
+  probe_j = 20, 40             ! One-based y indices.
+  height_above_wave = 2.0, 5.0 ! Paired probe heights in meters.
+/
+```
+
+This example samples a pair at each height in each of the four grid
+columns on every eligible output step. The `_zeta` fields, such as `w_zeta`,
+hold the requested clearance above the instantaneous wave surface. The `_z`
+fields, such as `w_z`, hold the same nominal height above mean sea level
+(`z = 0`). Both sets use vertical interpolation between physical cell centers.
+Fixed-height probes at or below the wave surface read as missing. Flow
+values are also missing when the target cannot be bracketed by air cell centers.
+The two sets share the horizontal coordinates, `surface_height`, and `time`.
+Probe `time` records the end of the completed step. Set `probe_interval = 0.0`
+or omit `&probe_params` to disable this output.
+
+A fresh start replaces the probe file. A full restart appends when the file
+uses the paired variables, the probe locations match, and the file ends at
+or before the checkpoint step. Use a new output directory when restarting
+from a run with the older, unsuffixed probe output.
 
 `ExRun_Mono`, `ExRun_Real`, and `copyRun` describe the earlier spray solver's
 run setup. Use the `ze7` namelist for this fluid-only branch.
