@@ -1,8 +1,7 @@
 module droplets
   use iso_fortran_env, only: error_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use mpi, only: MPI_Abort, MPI_Allreduce, MPI_Alltoall, MPI_Gather, MPI_Sendrecv, MPI_COMM_WORLD, &
-                 MPI_INTEGER, MPI_REAL8, MPI_SUM, MPI_SUCCESS, MPI_STATUS_IGNORE
+  use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_INTEGER, MPI_REAL8, MPI_SUM, MPI_SUCCESS, MPI_STATUS_SIZE
   use netcdf
   use pars, only: i_root, l_root, myid, ncpu_s, nnx, nny, nnz, numprocs, &
                   iys, iye, izs, ize, mxs, mxe, iy_s, iy_e, iz_s, iz_e, mx_s, mx_e, path_seed, &
@@ -13,6 +12,9 @@ module droplets
   implicit none
   private
   public :: droplets_init, droplets_step, droplets_close
+
+  ! Intel MPI's mpi module may omit these interfaces. Use the external Fortran bindings.
+  external :: MPI_Allreduce, MPI_Alltoall, MPI_Alltoallv, MPI_Gather, MPI_Gatherv, MPI_Sendrecv
 
   integer, parameter :: active = 0, wall_contact = 1, lid_contact = 2
   ! A migration record holds position, velocity and a 32-bit ID (exact in MPI_REAL8).
@@ -147,7 +149,6 @@ contains
     integer :: send_offsets(0:numprocs-1), recv_offsets(0:numprocs-1), cursor(0:numprocs-1)
     integer :: id, rank, ierr, kept, slot
     real, allocatable :: send_buffer(:,:), recv_buffer(:,:), next_owned(:,:)
-    external :: MPI_Alltoallv
 
     send_counts = 0
     do id = 1, size(destination)
@@ -215,6 +216,7 @@ contains
   subroutine fill_wind_ext
     real, allocatable :: native(:,:,:), column(:,:,:), send_buffer(:,:,:), recv_buffer(:,:,:)
     integer :: x_block, y_block, prev_x, next_x, prev_y, next_y, nx_tiles, ierr
+    integer :: status(MPI_STATUS_SIZE)
 
     allocate(native(nnx,iys:iye,izs-1:ize+1), column(0:nnz+1,iys:iye,mxs:mxe))
     call fill_component(u, 1)
@@ -234,7 +236,7 @@ contains
     allocate(send_buffer(nnz,iys:iye,3), recv_buffer(nnz,iys:iye,3))
     send_buffer = wind_ext(:,iys:iye,mxs,:)
     call MPI_Sendrecv(send_buffer, size(send_buffer), MPI_REAL8, prev_x, 71, &
-                      recv_buffer, size(recv_buffer), MPI_REAL8, next_x, 71, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
+                      recv_buffer, size(recv_buffer), MPI_REAL8, next_x, 71, MPI_COMM_WORLD, status, ierr)
     call mpi_check(ierr, 'x velocity halo')
     wind_ext(:,iys:iye,mxe+1,:) = recv_buffer
     deallocate(send_buffer, recv_buffer)
@@ -243,7 +245,7 @@ contains
     allocate(send_buffer(nnz,mxs:mxe+1,3), recv_buffer(nnz,mxs:mxe+1,3))
     send_buffer = wind_ext(:,iys,:,:)
     call MPI_Sendrecv(send_buffer, size(send_buffer), MPI_REAL8, prev_y, 72, &
-                      recv_buffer, size(recv_buffer), MPI_REAL8, next_y, 72, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
+                      recv_buffer, size(recv_buffer), MPI_REAL8, next_y, 72, MPI_COMM_WORLD, status, ierr)
     call mpi_check(ierr, 'y velocity halo')
     wind_ext(:,iye+1,:,:) = recv_buffer
   contains
@@ -330,7 +332,6 @@ contains
     real, allocatable :: send_buffer(:,:), gathered(:,:)
     integer :: axis, ierr, start(1), counts(0:numprocs-1), offsets(0:numprocs-1)
     integer :: send_count
-    external :: MPI_Gatherv
 
     send_count = size(samples)
     counts = 0
