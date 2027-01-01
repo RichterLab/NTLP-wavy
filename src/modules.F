@@ -36,7 +36,8 @@ c ----------------------------------------------------------------------
      +        wave_ramp_duration = 200.0
       integer, parameter :: max_particle_seeds = 32
       logical :: particles_enabled = .false., msave_particles = .false.
-      integer :: particle_count = 0
+      logical :: particle_explicit = .false.
+      integer :: particle_count = 0, particle_seed = 1
       real :: particle_interval = 1.0, particle_radius = 50.0e-6,
      +        particle_position(3,max_particle_seeds) = 0.0,
      +        particle_velocity(3,max_particle_seeds) = 0.0

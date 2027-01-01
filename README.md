@@ -152,7 +152,7 @@ new settings. `itmax` and `imean` still count steps.
 
 ## Seeded droplets
 
-Particles are disabled by default. To enable a few fixed-size droplets,
+Particles are disabled by default. To enable fixed-size droplets,
 append `&particle_params` after `&wave_params` in the external `params.in`.
 If `&probe_params` is also present, either optional group can come first.
 Use `icase = 1` and `iti = 0`. For a flat wall, set `iflat = 0` and
@@ -160,6 +160,28 @@ Use `icase = 1` and `iti = 0`. For a flat wall, set `iflat = 0` and
 and wave settings described above. Set `ifix_dt = 0` for adaptive timesteps
 or `ifix_dt = 1` for fixed timesteps. Particle-enabled checkpoint continuation
 requires future particle checkpoint support.
+
+```fortran
+&particle_params
+  particles_enabled = .true.
+  particle_count = 1000
+  particle_radius = 5.0e-5
+  particle_seed = 42
+  particle_interval = 0.25
+/
+```
+
+With positions omitted, `particle_count` is the total number of droplets
+across all ranks. Initial positions are uniform in the physical volume
+where the centers clear the surface and lid by one radius. All droplets
+start at rest. `particle_seed` defaults to `1`. With the same build, seed,
+count, and geometry, the initial positions by ID are reproducible across
+MPI layouts. The seed is recorded in `particles.nc` for random starts.
+
+For a regression case, supply explicit positions for up to 32 droplets.
+The entries are `(x,y,z)` in meters, and their order sets particle IDs.
+Horizontal coordinates wrap periodically. Initial velocities default to
+zero and use m/s. Both initialization modes use one radius in meters.
 
 ```fortran
 &particle_params
@@ -172,12 +194,6 @@ requires future particle checkpoint support.
   particle_velocity(:,2) = 1.0, 0.0, -0.1
 /
 ```
-
-Provide one `(x,y,z)` position in meters for each seed. Seed order sets
-particle IDs. Horizontal coordinates wrap periodically, and seed centers
-must clear the wall and lid by more than one radius. Initial velocities
-default to zero and use m/s. The input supports 1 to 32 seeds with a common
-radius in meters. Adjust the example heights to fit your case.
 
 Droplets advance once per fluid step with the NTLP-flat split update.
 Position uses the old droplet velocity. Velocity uses backward Euler with

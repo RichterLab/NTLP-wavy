@@ -1,11 +1,12 @@
 module droplets
-  use iso_fortran_env, only: error_unit
+  use iso_fortran_env, only: error_unit, int64
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_COMM_NULL, MPI_INTEGER, MPI_REAL8, MPI_SUM, MPI_SUCCESS, MPI_STATUS_SIZE
   use netcdf
   use pars, only: i_root, l_root, myid, ncpu_s, nnx, nny, nnz, numprocs, &
                   iys, iye, izs, ize, mxs, mxe, iy_s, iy_e, iz_s, iz_e, mx_s, mx_e, path_seed, &
-                  iflat, imesh, particle_count, particle_position, particle_velocity, particle_radius
+                  iflat, imesh, particle_count, particle_position, particle_velocity, particle_radius, &
+                  particle_seed, particle_explicit
   use con_data, only: dx, dy, grav, xl, yl, zl
   use con_stats, only: zz
   use fields, only: u, v, w, zgrid_u, bndy_t
@@ -38,8 +39,11 @@ contains
   subroutine droplets_init(step, model_time)
     integer, intent(in) :: step
     real, intent(in) :: model_time
-    real :: seeds(particle_fields,particle_count), samples(sample_fields,particle_count), point(3), wall_height
+    real, allocatable :: samples(:,:)
+    real :: wall_height
     integer :: rank, id, local_count, ierr
+
+    if (particle_count > huge(particle_count)/sample_fields) call fail('Particle count exceeds MPI trajectory limits')
 
     allocate(x_tile(nnx), y_tile(nny))
     do rank = 0, numprocs-1, ncpu_s
@@ -57,21 +61,11 @@ contains
       surface(:,:,3-surface_before) = surface(:,:,surface_before)
     end if
 
-    local_count = 0
-    do id = 1, particle_count
-      point = particle_position(:,id)
-      point(1) = wrap(point(1), xl)
-      point(2) = wrap(point(2), yl)
-      if (horizontal_owner(point) /= myid) cycle
-      wall_height = surface_height(point, 0.0)
-      if (point(3) <= wall_height + particle_radius .or. point(3) >= zl - particle_radius) then
-        call fail('Particle seed centers must clear the initial surface and lid by more than one radius')
-      end if
-      local_count = local_count + 1
-      seeds(:,local_count) = [point, particle_velocity(:,id), real(id)]
-      samples(surface_field,local_count) = wall_height
-    end do
-    owned = seeds(:,1:local_count)
+    if (particle_explicit) then
+      call initialize_explicit_seeds
+    else
+      call initialize_random_seeds
+    end if
     have_particles = .true.
     allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(height_component,3,iflat == 2)))
 
@@ -80,12 +74,95 @@ contains
       call fail('Particle radius must give a finite, positive Stokes relaxation time')
     end if
 
-    samples(1:particle_fields,1:local_count) = owned
-    samples(time_field,1:local_count) = model_time
-    samples(status_field,1:local_count) = real(active)
+    local_count = size(owned,2)
+    allocate(samples(sample_fields,local_count))
+    samples(1:particle_fields,:) = owned
+    samples(time_field,:) = model_time
+    samples(status_field,:) = real(active)
+    do id = 1, local_count
+      wall_height = surface_height(owned(1:3,id), 0.0)
+      if (owned(3,id) <= wall_height + particle_radius .or. owned(3,id) >= zl - particle_radius) then
+        call fail('Particle seed centers must clear the initial surface and lid by more than one radius')
+      end if
+      samples(surface_field,id) = wall_height
+    end do
     if (l_root) call open_trajectories
-    call write_samples(step, samples(:,1:local_count), particle_count)
+    call write_samples(step, samples, particle_count)
   end subroutine droplets_init
+
+  subroutine initialize_explicit_seeds
+    real :: seeds(particle_fields,particle_count), point(3)
+    integer :: id, local_count
+
+    local_count = 0
+    do id = 1, particle_count
+      point = particle_position(:,id)
+      point(1) = wrap(point(1), xl)
+      point(2) = wrap(point(2), yl)
+      if (horizontal_owner(point) /= myid) cycle
+      local_count = local_count + 1
+      seeds(:,local_count) = [point, particle_velocity(:,id), real(id)]
+    end do
+    owned = seeds(:,1:local_count)
+  end subroutine initialize_explicit_seeds
+
+  subroutine initialize_random_seeds
+    integer, parameter :: batch_size = 4096
+    integer :: first, n, slot, local_batch, local_count, needed, seed_size
+    integer, allocatable :: destination(:), saved_seed(:), seed_values(:)
+    integer(int64) :: seed_state
+    real, allocatable :: batch(:,:), incoming(:,:), buffer(:,:), grown(:,:)
+    real :: lower, upper, draw(3), point(3)
+
+    lower = particle_radius
+    upper = zl - particle_radius
+    if (allocated(surface)) lower = lower + minval(surface(:,:,surface_before))
+    if (lower >= upper) call fail('No room for random droplet centers between surface and lid')
+
+    if (l_root) then
+      ! Generate in ID order on one rank, independently of the tile layout.
+      call random_seed(size=seed_size)
+      allocate(saved_seed(seed_size), seed_values(seed_size))
+      call random_seed(get=saved_seed)
+      seed_state = int(particle_seed,int64)
+      do slot = 1, seed_size
+        seed_state = modulo(48271_int64*seed_state, 2147483647_int64)
+        seed_values(slot) = int(seed_state)
+        seed_state = seed_state + 1_int64
+      end do
+      call random_seed(put=seed_values)
+    end if
+
+    allocate(buffer(particle_fields,0))
+    local_count = 0
+    do first = 1, particle_count, batch_size
+      n = min(batch_size, particle_count-first+1)
+      local_batch = merge(n,0,l_root)
+      allocate(batch(particle_fields,local_batch), destination(local_batch))
+      do slot = 1, local_batch
+        ! Rejection from a physical box gives uniform volume density over a wave.
+        do
+          call random_number(draw)
+          point = [wrap(xl*draw(1),xl), wrap(yl*draw(2),yl), lower + (upper-lower)*draw(3)]
+          if (point(3) > surface_height(point,0.0) + particle_radius .and. point(3) < upper) exit
+        end do
+        batch(:,slot) = [point, 0.0, 0.0, 0.0, real(first+slot-1)]
+        destination(slot) = horizontal_owner(point)
+      end do
+      call route_particles(batch, destination, incoming)
+      needed = local_count + size(incoming,2)
+      if (needed > size(buffer,2)) then
+        allocate(grown(particle_fields,max(needed,2*size(buffer,2))))
+        grown(:,1:local_count) = buffer(:,1:local_count)
+        call move_alloc(grown, buffer)
+      end if
+      buffer(:,local_count+1:needed) = incoming
+      local_count = needed
+      deallocate(batch, destination)
+    end do
+    if (l_root) call random_seed(put=saved_seed)
+    owned = buffer(:,1:local_count)
+  end subroutine initialize_random_seeds
 
   subroutine droplets_prepare_step
     if (have_particles) call fill_wind_ext
@@ -109,6 +186,7 @@ contains
     real, intent(in) :: model_time, dt
     logical, intent(in) :: snapshot
     real, allocatable :: sample(:,:)
+    real, allocatable :: next_owned(:,:)
     integer, allocatable :: destination(:)
     real :: duration, wall_height
     integer :: local_samples, local_totals(3), totals(3), id, state, ierr
@@ -138,7 +216,8 @@ contains
       deallocate(owned, wind_ext)
       if (allocated(surface)) deallocate(surface)
     else if (totals(3) > 0) then
-      call migrate(destination)
+      call route_particles(owned, destination, next_owned)
+      call move_alloc(next_owned, owned)
     else if (any(destination < 0)) then
       owned = owned(:,pack([(id, id=1,size(destination))], destination == myid))
     end if
@@ -188,12 +267,14 @@ contains
     if (.not. all(ieee_is_finite(velocity))) call fail('Nonfinite droplet velocity')
   end subroutine advance_droplet
 
-  subroutine migrate(destination)
+  subroutine route_particles(records, destination, next_owned)
+    real, intent(in) :: records(:,:)
     integer, intent(in) :: destination(:)
+    real, allocatable, intent(out) :: next_owned(:,:)
     integer :: send_counts(0:numprocs-1), recv_counts(0:numprocs-1)
     integer :: send_offsets(0:numprocs-1), recv_offsets(0:numprocs-1), cursor(0:numprocs-1)
     integer :: id, rank, ierr, kept, slot
-    real, allocatable :: send_buffer(:,:), recv_buffer(:,:), next_owned(:,:)
+    real, allocatable :: send_buffer(:,:), recv_buffer(:,:)
 
     send_counts = 0
     do id = 1, size(destination)
@@ -214,10 +295,10 @@ contains
       if (rank < 0) cycle
       if (rank == myid) then
         kept = kept + 1
-        next_owned(:,kept) = owned(:,id)
+        next_owned(:,kept) = records(:,id)
       else
         slot = cursor(rank) + 1
-        send_buffer(:,slot) = owned(:,id)
+        send_buffer(:,slot) = records(:,id)
         cursor(rank) = slot
       end if
     end do
@@ -225,8 +306,7 @@ contains
                        recv_buffer, particle_fields*recv_counts, particle_fields*recv_offsets, MPI_REAL8, MPI_COMM_WORLD, ierr)
     call mpi_check(ierr, 'droplet migration')
     next_owned(:,kept+1:) = recv_buffer(:,1:sum(recv_counts))
-    call move_alloc(next_owned, owned)
-  end subroutine migrate
+  end subroutine route_particles
 
   subroutine displacements(counts, offsets)
     integer, intent(in) :: counts(0:)
@@ -535,6 +615,12 @@ contains
 
     call nc_check(nf90_create(trim(path_seed)//'/particles.nc', nf90_clobber, ncid))
     call nc_check(nf90_put_att(ncid, nf90_global, 'integrator', 'Explicit position and backward-Euler Stokes drag'))
+    if (particle_explicit) then
+      call nc_check(nf90_put_att(ncid, nf90_global, 'initialization', 'explicit seeds'))
+    else
+      call nc_check(nf90_put_att(ncid, nf90_global, 'initialization', 'uniform random in physical volume'))
+      call nc_check(nf90_put_att(ncid, nf90_global, 'particle_seed', particle_seed))
+    end if
     call nc_check(nf90_def_dim(ncid, 'obs', nf90_unlimited, obs_dim))
     call nc_check(nf90_def_var(ncid, 'particle_id', nf90_int, [obs_dim], id_var))
     call nc_check(nf90_def_var(ncid, 'step', nf90_int, [obs_dim], step_var))

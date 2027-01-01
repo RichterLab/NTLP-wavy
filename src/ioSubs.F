@@ -5,7 +5,8 @@
      +          vgcont => geostrophic_v, surf_p => surface_pressure
       use con_data, only: c_c
       use iso_fortran_env, only: iostat_end
-      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite,
+     +                  ieee_is_nan, ieee_value, ieee_quiet_nan
       implicit none
       include 'mpif.h'
 
@@ -36,9 +37,10 @@
       namelist /probe_params/ probe_interval,probe_start_time,
      +                 probe_i,probe_j,height_above_wave
       namelist /particle_params/ particles_enabled,particle_count,
-     +                 particle_radius,particle_interval,
+     +                 particle_radius,particle_interval,particle_seed,
      +                 particle_position,particle_velocity
 
+      particle_position = ieee_value(0.0,ieee_quiet_nan)
       zw1 = 1.0
       input_path = 'params.in'
       if(command_argument_count() .gt. 0) then
@@ -205,7 +207,16 @@ c Use the original plane locations when no selections were supplied.
          write(*,nml=physical_params)
          write(*,nml=wave_params)
          if(probe_interval .gt. 0.0) write(*,nml=probe_params)
-         if(particles_enabled) write(*,nml=particle_params)
+         if(particles_enabled) then
+            if(particle_explicit) then
+               write(*,nml=particle_params)
+            else
+               write(*,*) 'Random droplets, count, radius (m), seed: ',
+     +                    particle_count,particle_radius,particle_seed
+               write(*,*) 'Particle output interval (s): ',
+     +                    particle_interval
+            endif
+         endif
       endif
       return
   900 call input_error(trim(input_path)//' &'//trim(input_group)
@@ -220,9 +231,8 @@ c Use the original plane locations when no selections were supplied.
      +   call input_error('Wave droplets require i_move_step > 0')
       if(iti .ne. 0)
      +   call input_error('Particle checkpoint restart is unsupported')
-      if(particle_count .lt. 1 .or.
-     +   particle_count .gt. max_particle_seeds)
-     +   call input_error('particle_count must be between 1 and 32')
+      if(particle_count .lt. 1)
+     +   call input_error('particle_count must be positive')
       if(.not. all(ieee_is_finite([particle_radius,particle_interval,
      +        xl,yl,zl,grav])))
      +   call input_error('Particle and domain scales must be finite')
@@ -230,11 +240,21 @@ c Use the original plane locations when no selections were supplied.
      +   particle_radius .ge. 0.5*zl)
      +   call input_error('Set positive particle_interval and radius.'
      +                    //' Radius must fit between wall and lid')
-      n = particle_count
-      if(.not. all(ieee_is_finite(particle_position(:,1:n))) .or.
-     +   .not. all(ieee_is_finite(particle_velocity(:,1:n))))
-     +   call input_error('Particle seed positions and velocities '
-     +                    //'must be finite')
+      particle_explicit = any(.not. ieee_is_nan(particle_position))
+      if(particle_explicit) then
+         if(particle_count .gt. max_particle_seeds)
+     +      call input_error('At most 32 explicit seeds are supported')
+         n = particle_count
+         if(.not. all(ieee_is_finite(particle_position(:,1:n))) .or.
+     +      .not. all(ieee_is_finite(particle_velocity(:,1:n))))
+     +      call input_error('Supply finite x,y,z for each explicit '
+     +                       //'seed and finite initial velocities')
+      else
+         if(particle_seed .le. 0)
+     +      call input_error('particle_seed must be positive')
+         if(any(particle_velocity .ne. 0.0))
+     +      call input_error('particle_velocity needs explicit seeds')
+      endif
       end subroutine check_particle_inputs
 
       subroutine check_initial_humidity(qv)
