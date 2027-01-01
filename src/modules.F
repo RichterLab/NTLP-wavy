@@ -38,7 +38,10 @@ c ----------------------------------------------------------------------
       logical :: particles_enabled = .false., msave_particles = .false.
       logical :: particle_explicit = .false.
       logical :: particle_evaporation = .false.
+      logical :: spray_enabled = .false.
       integer :: particle_count = 0, particle_seed = 1
+      real :: spray_rate = 0.0, spray_start_time = 0.0,
+     +        spray_launch_height = 0.01, spray_launch_speed = 3.0
       real :: particle_interval = 1.0, particle_radius = 50.0e-6,
      +        particle_salinity = 0.035,
      +        particle_position(3,max_particle_seeds) = 0.0,

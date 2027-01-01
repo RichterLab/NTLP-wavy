@@ -6,7 +6,8 @@ module droplets
   use pars, only: i_root, l_root, myid, ncpu_s, nnx, nny, nnz, numprocs, &
                   iys, iye, izs, ize, mxs, mxe, iy_s, iy_e, iz_s, iz_e, mx_s, mx_e, path_seed, &
                   iflat, imesh, particle_count, particle_position, particle_velocity, particle_radius, &
-                  particle_seed, particle_explicit, particle_evaporation, particle_salinity, surface_pressure, iqv
+                  particle_seed, particle_explicit, particle_evaporation, particle_salinity, surface_pressure, iqv, &
+                  spray_enabled, spray_rate, spray_start_time, spray_launch_height, spray_launch_speed, surface_temperature
   use con_data, only: dx, dy, grav, xl, yl, zl, t00
   use con_stats, only: zz
   use fields, only: u, v, w, t, zgrid_u, bndy_t
@@ -22,8 +23,9 @@ module droplets
 
   integer, parameter :: active = 0, wall_contact = 1, lid_contact = 2
   ! Pack the 32-bit ID exactly in MPI_REAL8 along with the droplet state.
-  integer, parameter :: particle_fields = 9, id_field = 7, radius_field = 8, temperature_field = 9
-  integer, parameter :: time_field = 10, status_field = 11, surface_field = 12
+  integer, parameter :: id_field = 7, radius_field = 8, temperature_field = 9, salt_field = 10, birth_field = 11
+  integer, parameter :: particle_fields = birth_field
+  integer, parameter :: time_field = particle_fields+1, status_field = time_field+1, surface_field = status_field+1
   integer, parameter :: air_fields = 4, evap_fields = 6, sample_fields = surface_field + evap_fields
   integer, parameter :: height_component = 4, theta_component = 5, humidity_component = 6
   integer, parameter :: air_temp = 1, air_pressure = 2, air_qv = 3, air_density = 4
@@ -31,16 +33,26 @@ module droplets
   real, parameter :: latent_heat = 2.45e6, liquid_heat_capacity = 4186.0, prandtl = 0.71, schmidt = 0.60
   real, parameter :: vapor_gas_constant = dry_air_gas_constant / molecular_weight_ratio
   real, parameter :: water_density = 1025.0, air_dynamic_viscosity = 1.8e-5
+  real, parameter :: sphere_factor = 4.0*acos(-1.0)/3.0
+  integer, parameter :: seeded = 1, emitted = 2, deposited = 3, lid_exit = 4, airborne = 5
+  character(len=10), parameter :: budget_category(5) = [character(len=10) :: &
+    'seeded', 'emitted', 'deposited', 'lid_exit', 'airborne']
+  character(len=12), parameter :: budget_measure(3) = [character(len=12) :: 'count', 'water_mass', 'salt_mass']
   integer, allocatable :: x_tile(:), y_tile(:)
   real, allocatable :: owned(:,:), wind_ext(:,:,:,:)
   real, allocatable :: surface(:,:,:)
   integer :: surface_comm = MPI_COMM_NULL, surface_before = 1
   integer, public, protected :: active_particle_count = 0
-  real :: relaxation_time, salt_mass_factor, dry_radius
+  real :: relaxation_time, initial_salt_mass, spray_owed = 0.0
+  integer :: last_particle_id = 0, spray_record = 1
+  integer, allocatable :: spray_seed_state(:)
+  real :: budget(3,5) = 0.0, water_to_air = 0.0
 
   integer :: ncid = -1, next_record = 1
   integer :: id_var, step_var, time_var, position_var(3), velocity_var(3), radius_var, status_var, surface_var
   integer :: temperature_var, evap_var(evap_fields)
+  integer :: salt_var, water_var, birth_var, budget_ncid = -1, budget_time_var, budget_step_var
+  integer :: budget_var(3,5), water_to_air_var, budget_error_var(3)
 
 contains
 
@@ -48,7 +60,7 @@ contains
     integer, intent(in) :: step
     real, intent(in) :: model_time
     real, allocatable :: samples(:,:)
-    real :: wall_height, fluid(5), air(air_fields)
+    real :: wall_height, fluid(5), air(air_fields), initial_events(3,2)
     integer :: rank, id, local_count, ierr
 
     if (particle_count > huge(particle_count)/sample_fields) call fail('Particle count exceeds MPI trajectory limits')
@@ -75,6 +87,7 @@ contains
       call initialize_random_seeds
     end if
     active_particle_count = particle_count
+    last_particle_id = particle_count
     allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(humidity_component,merge(height_component,3,iflat == 2), &
                                                   particle_evaporation)))
 
@@ -84,16 +97,13 @@ contains
     end if
 
     local_count = size(owned,2)
+    initial_salt_mass = sphere_factor*water_density*particle_salinity*particle_radius**3
+    if (.not. ieee_is_finite(initial_salt_mass) .or. initial_salt_mass <= 0.0) call fail('Invalid initial droplet salt mass')
+    owned(salt_field,:) = initial_salt_mass
+    owned(birth_field,:) = model_time
     allocate(samples(sample_fields,local_count))
     samples = 0.0
-    if (particle_evaporation) then
-      salt_mass_factor = water_density*particle_salinity*particle_radius**3
-      dry_radius = (salt_mass_factor/salt_density)**(1.0/3.0)
-      if (.not. ieee_is_finite(dry_radius) .or. dry_radius <= 0.0 .or. dry_radius >= particle_radius) then
-        call fail('Particle radius and salinity must give a finite, positive dry radius below the initial radius')
-      end if
-      call fill_wind_ext
-    end if
+    if (particle_evaporation .and. particle_count > 0) call fill_wind_ext
     samples(time_field,:) = model_time
     samples(status_field,:) = real(active)
     do id = 1, local_count
@@ -110,8 +120,13 @@ contains
       end if
     end do
     samples(1:particle_fields,:) = owned
-    if (l_root) call open_trajectories
-    call write_samples(step, samples, particle_count)
+    if (l_root) then
+      call open_trajectories
+      call open_budget
+    end if
+    if (particle_count > 0) call write_samples(step, samples, particle_count)
+    initial_events = 0.0
+    call write_budget(step, model_time, 0, initial_events, 0.0)
   end subroutine droplets_init
 
   subroutine initialize_explicit_seeds
@@ -125,16 +140,15 @@ contains
       point(2) = wrap(point(2), yl)
       if (horizontal_owner(point) /= myid) cycle
       local_count = local_count + 1
-      seeds(:,local_count) = [point, particle_velocity(:,id), real(id), particle_radius, 0.0]
+      seeds(:,local_count) = [point, particle_velocity(:,id), real(id), particle_radius, 0.0, 0.0, 0.0]
     end do
     owned = seeds(:,1:local_count)
   end subroutine initialize_explicit_seeds
 
   subroutine initialize_random_seeds
     integer, parameter :: batch_size = 4096
-    integer :: first, n, slot, local_batch, local_count, needed, seed_size
-    integer, allocatable :: destination(:), saved_seed(:), seed_values(:)
-    integer(int64) :: seed_state
+    integer :: first, n, slot, local_batch, local_count, needed
+    integer, allocatable :: destination(:), saved_seed(:)
     real, allocatable :: batch(:,:), incoming(:,:), buffer(:,:), grown(:,:)
     real :: lower, upper, draw(3), point(3)
 
@@ -145,16 +159,7 @@ contains
 
     if (l_root) then
       ! Generate in ID order on one rank, independently of the tile layout.
-      call random_seed(size=seed_size)
-      allocate(saved_seed(seed_size), seed_values(seed_size))
-      call random_seed(get=saved_seed)
-      seed_state = int(particle_seed,int64)
-      do slot = 1, seed_size
-        seed_state = modulo(48271_int64*seed_state, 2147483647_int64)
-        seed_values(slot) = int(seed_state)
-        seed_state = seed_state + 1_int64
-      end do
-      call random_seed(put=seed_values)
+      call set_particle_rng(int(particle_seed,int64), saved_seed)
     end if
 
     allocate(buffer(particle_fields,0))
@@ -170,7 +175,7 @@ contains
           point = [wrap(xl*draw(1),xl), wrap(yl*draw(2),yl), lower + (upper-lower)*draw(3)]
           if (point(3) > surface_height(point,0.0) + particle_radius .and. point(3) < upper) exit
         end do
-        batch(:,slot) = [point, 0.0, 0.0, 0.0, real(first+slot-1), particle_radius, 0.0]
+        batch(:,slot) = [point, 0.0, 0.0, 0.0, real(first+slot-1), particle_radius, 0.0, 0.0, 0.0]
         destination(slot) = horizontal_owner(point)
       end do
       call route_particles(batch, destination, incoming)
@@ -187,6 +192,105 @@ contains
     if (l_root) call random_seed(put=saved_seed)
     owned = buffer(:,1:local_count)
   end subroutine initialize_random_seeds
+
+  subroutine set_particle_rng(seed, saved_seed)
+    integer(int64), intent(in) :: seed
+    integer, allocatable, intent(out) :: saved_seed(:)
+    integer, allocatable :: seed_values(:)
+    integer :: seed_size, slot
+    integer(int64) :: seed_state
+
+    call random_seed(size=seed_size)
+    allocate(saved_seed(seed_size), seed_values(seed_size))
+    call random_seed(get=saved_seed)
+    seed_state = seed
+    do slot = 1, seed_size
+      seed_state = modulo(48271_int64*seed_state, 2147483647_int64)
+      seed_values(slot) = int(seed_state)
+      seed_state = seed_state + 1_int64
+    end do
+    call random_seed(put=seed_values)
+  end subroutine set_particle_rng
+
+  subroutine inject_spray(step, model_time, dt, births)
+    integer, intent(in) :: step
+    real, intent(in) :: model_time, dt
+    integer, intent(out) :: births
+    integer, parameter :: batch_size = 4096
+    real :: step_end, source_dt, point(3), draw(2), height, wall_speed
+    integer :: first, n, local_batch, slot, seed_size
+    integer, allocatable :: destination(:), saved_seed(:)
+    real, allocatable :: batch(:,:), incoming(:,:), samples(:,:), combined(:,:)
+    integer :: kept
+
+    step_end = model_time + dt
+    source_dt = max(0.0,dt-max(0.0,spray_start_time-model_time))
+    spray_owed = spray_owed + spray_rate*source_dt
+    if (.not. ieee_is_finite(spray_owed) .or. spray_owed > real(huge(births)/sample_fields)) then
+      call fail('Prescribed spray exceeds the MPI trajectory limits')
+    end if
+    births = floor(max(0.0,spray_owed + 4.0*spacing(spray_owed)))
+    if (births == 0) return
+    if (births > huge(last_particle_id)-last_particle_id .or. &
+        births > huge(births)/sample_fields-active_particle_count) call fail('Too many spray droplets or IDs')
+
+    if (l_root) then
+      if (allocated(spray_seed_state)) then
+        allocate(saved_seed(size(spray_seed_state)))
+        call random_seed(get=saved_seed)
+        call random_seed(put=spray_seed_state)
+      else
+        call set_particle_rng(int(particle_seed,int64)+104729_int64, saved_seed)
+        call random_seed(size=seed_size)
+        allocate(spray_seed_state(seed_size))
+      end if
+    end if
+
+    do first = 1, births, batch_size
+      n = min(batch_size,births-first+1)
+      local_batch = merge(n,0,l_root)
+      allocate(batch(particle_fields,local_batch), destination(local_batch))
+      do slot = 1, local_batch
+        call random_number(draw)
+        point = [wrap(xl*draw(1),xl), wrap(yl*draw(2),yl), 0.0]
+        height = surface_height(point,1.0)
+        wall_speed = (height-surface_height(point,0.0))/dt
+        point(3) = height + particle_radius + spray_launch_height
+        if (point(3) <= height + particle_radius .or. point(3) >= zl-particle_radius) then
+          call fail('Prescribed spray launch does not clear the surface and lid')
+        end if
+        batch(:,slot) = [point, 0.0, 0.0, wall_speed+spray_launch_speed, real(last_particle_id+first-1+slot), &
+                         particle_radius, surface_temperature, initial_salt_mass, step_end]
+        destination(slot) = horizontal_owner(point)
+      end do
+      call route_particles(batch, destination, incoming)
+      allocate(samples(sample_fields,size(incoming,2)))
+      samples = 0.0
+      samples(1:particle_fields,:) = incoming
+      samples(time_field,:) = step_end
+      samples(status_field,:) = real(active)
+      if (particle_evaporation) samples(surface_field+1:surface_field+air_fields,:) = nf90_fill_double
+      do slot = 1, size(incoming,2)
+        samples(surface_field,slot) = surface_height(incoming(1:3,slot),1.0)
+      end do
+      call write_samples(step, samples, n)
+      if (size(incoming,2) > 0) then
+        kept = size(owned,2)
+        allocate(combined(particle_fields,kept+size(incoming,2)))
+        combined(:,1:kept) = owned
+        combined(:,kept+1:) = incoming
+        call move_alloc(combined, owned)
+      end if
+      deallocate(batch, destination, samples)
+    end do
+    if (l_root) then
+      call random_seed(get=spray_seed_state)
+      call random_seed(put=saved_seed)
+    end if
+    last_particle_id = last_particle_id + births
+    active_particle_count = active_particle_count + births
+    spray_owed = spray_owed - real(births)
+  end subroutine inject_spray
 
   subroutine droplets_prepare_step
     if (active_particle_count > 0) call fill_wind_ext
@@ -212,18 +316,28 @@ contains
     real, allocatable :: sample(:,:)
     real, allocatable :: next_owned(:,:)
     integer, allocatable :: destination(:)
-    real :: duration, wall_height, diagnostics(evap_fields)
-    integer :: local_samples, failures, local_totals(4), totals(4), id, state, ierr
+    real :: duration, wall_height, diagnostics(evap_fields), before_water, after_water
+    real :: events(3,2), air_exchange
+    integer :: local_samples, failures, local_totals(4), totals(4), id, state, ierr, births
 
-    if (active_particle_count == 0) return
     if (.not. ieee_is_finite(dt) .or. dt <= 0.0) call fail('Droplet step requires finite, positive dt')
+    events = 0.0
+    air_exchange = 0.0
+    if (active_particle_count == 0 .and. .not. spray_enabled) then
+      if (snapshot) call write_budget(step, model_time+dt, 0, events, air_exchange)
+      return
+    end if
     allocate(sample(sample_fields,size(owned,2)), destination(size(owned,2)))
     if (allocated(surface) .and. imesh == 1) call gather_surface(3-surface_before)
     local_samples = 0
     failures = 0
     destination = -1
     do id = 1, size(owned,2)
+      before_water = droplet_water_mass(owned(radius_field,id), owned(salt_field,id))
       call advance_droplet(owned(:,id), dt, duration, state, wall_height, diagnostics)
+      after_water = droplet_water_mass(owned(radius_field,id), owned(salt_field,id))
+      air_exchange = air_exchange + (before_water-after_water)
+      if (state /= active) events(:,state) = events(:,state) + [1.0, after_water, owned(salt_field,id)]
       failures = failures + int(diagnostics(evap_fields))
       if (state == active) destination(id) = horizontal_owner(owned(1:3,id))
       if (snapshot .or. state /= active) then
@@ -231,8 +345,6 @@ contains
         sample(:,local_samples) = [owned(:,id), model_time + duration, real(state), wall_height, diagnostics]
       end if
     end do
-    if (allocated(surface)) surface_before = 3 - surface_before
-
     local_totals = [count(destination >= 0), local_samples, count(destination >= 0 .and. destination /= myid), failures]
     call MPI_Allreduce(local_totals, totals, size(totals), MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
     call mpi_check(ierr, 'active droplet and trajectory counts')
@@ -242,14 +354,21 @@ contains
     if (totals(2) > 0) call write_samples(step, sample(:,1:local_samples), totals(2))
     active_particle_count = totals(1)
     if (active_particle_count == 0) then
-      deallocate(owned, wind_ext)
-      if (allocated(surface)) deallocate(surface)
+      if (size(owned,2) > 0) owned = owned(:,1:0)
+      if (.not. spray_enabled) then
+        if (allocated(wind_ext)) deallocate(wind_ext)
+        if (allocated(surface)) deallocate(surface)
+      end if
     else if (totals(3) > 0) then
       call route_particles(owned, destination, next_owned)
       call move_alloc(next_owned, owned)
     else if (any(destination < 0)) then
       owned = owned(:,pack([(id, id=1,size(destination))], destination == myid))
     end if
+    births = 0
+    if (spray_enabled) call inject_spray(step, model_time, dt, births)
+    if (allocated(surface)) surface_before = 3 - surface_before
+    call write_budget(step, model_time+dt, births, events, air_exchange)
   end subroutine droplets_step
 
   subroutine advance_droplet(record, dt, duration, state, wall_height, diagnostics)
@@ -271,7 +390,8 @@ contains
     if (particle_evaporation) then
       call air_at_height(position(3), fluid(4:5), air)
       diagnostics(1:air_fields) = air
-      drag_time = 2.0 * (water_density + salt_mass_factor/radius**3)*radius**2 / (9.0*air_dynamic_viscosity)
+      drag_time = 2.0 * (water_density + record(salt_field)/(sphere_factor*radius**3))*radius**2 / &
+                  (9.0*air_dynamic_viscosity)
     end if
 
     ! Sweep the old radius along the explicit position segment.
@@ -310,7 +430,7 @@ contains
       (velocity + duration * [0.0, 0.0, -grav]) + (duration / denominator) * fluid(1:3)
     if (.not. all(ieee_is_finite(velocity))) call fail('Nonfinite droplet velocity')
     if (particle_evaporation .and. duration > 0.0) then
-      call evaporate_droplet(radius, temperature, norm2(fluid(1:3)-velocity), air, duration, converged)
+      call evaporate_droplet(radius, temperature, record(salt_field), norm2(fluid(1:3)-velocity), air, duration, converged)
       if (.not. converged) diagnostics(evap_fields) = 1.0
       if (state == active) then
         ! Growth can bring a surviving drop into contact at the split step boundary.
@@ -345,17 +465,19 @@ contains
     if (.not. all(ieee_is_finite(air)) .or. air(air_density) <= 0.0) call fail('Invalid droplet air density')
   end subroutine air_at_height
 
-  subroutine evaporate_droplet(radius, temperature, slip_speed, air, dt, converged)
+  subroutine evaporate_droplet(radius, temperature, salt_mass, slip_speed, air, dt, converged)
     real, intent(inout) :: radius, temperature
-    real, intent(in) :: slip_speed, air(air_fields), dt
+    real, intent(in) :: salt_mass, slip_speed, air(air_fields), dt
     logical, intent(out) :: converged
     real :: old_radius, old_temperature, lower, upper, candidate, residual, new_temperature
     real :: kinematic_viscosity, dry_density, mixing_ratio, tolerance, saturation_air
+    real :: dry_radius
     integer :: iteration
 
     converged = .false.
     old_radius = radius
     old_temperature = temperature
+    dry_radius = (salt_mass/(sphere_factor*salt_density))**(1.0/3.0)
     kinematic_viscosity = air_dynamic_viscosity/air(air_density)
     dry_density = air(air_density)*(1.0-air(air_qv))
     mixing_ratio = air(air_qv)/(1.0-air(air_qv))
@@ -809,6 +931,9 @@ contains
     call define_real('v', 'm s-1', velocity_var(2))
     call define_real('w', 'm s-1', velocity_var(3))
     call define_real('radius', 'm', radius_var)
+    call define_real('birth_time', 's', birth_var)
+    call define_real('salt_mass', 'kg', salt_var)
+    call define_real('water_mass', 'kg', water_var)
     call define_real('surface_height', 'm', surface_var)
     if (particle_evaporation) then
       call nc_check(nf90_put_att(ncid, nf90_global, 'particle_salinity', particle_salinity))
@@ -855,6 +980,7 @@ contains
     call mpi_check(ierr, 'trajectory gather')
     if (.not. l_root) return
 
+    if (total > huge(next_record)-next_record) call fail('Droplet trajectory record index overflow')
     start = [next_record]
     call nc_check(nf90_put_var(ncid, id_var, int(gathered(id_field,:)), start=start))
     call nc_check(nf90_put_var(ncid, step_var, spread(step, 1, total), start=start))
@@ -864,6 +990,10 @@ contains
       call nc_check(nf90_put_var(ncid, velocity_var(axis), gathered(axis+3,:), start=start))
     end do
     call nc_check(nf90_put_var(ncid, radius_var, gathered(radius_field,:), start=start))
+    call nc_check(nf90_put_var(ncid, birth_var, gathered(birth_field,:), start=start))
+    call nc_check(nf90_put_var(ncid, salt_var, gathered(salt_field,:), start=start))
+    call nc_check(nf90_put_var(ncid, water_var, &
+                               droplet_water_mass(gathered(radius_field,:),gathered(salt_field,:)), start=start))
     call nc_check(nf90_put_var(ncid, surface_var, gathered(surface_field,:), start=start))
     call nc_check(nf90_put_var(ncid, status_var, int(gathered(status_field,:)), start=start))
     if (particle_evaporation) then
@@ -877,9 +1007,83 @@ contains
     next_record = next_record + total
   end subroutine write_samples
 
+  elemental real function droplet_water_mass(radius, salt_mass) result(mass)
+    real, intent(in) :: radius, salt_mass
+    mass = water_density*max(0.0,sphere_factor*radius**3-salt_mass/salt_density)
+  end function droplet_water_mass
+
+  subroutine open_budget
+    integer :: time_dim, category, measure, xtype
+
+    call nc_check(nf90_create(trim(path_seed)//'/spray_budget.nc', nf90_clobber, budget_ncid))
+    call nc_check(nf90_put_att(budget_ncid, nf90_global, 'water_mass_definition', &
+                              'Reference liquid density times wet volume minus dry salt volume'))
+    call nc_check(nf90_def_dim(budget_ncid, 'time', nf90_unlimited, time_dim))
+    call nc_check(nf90_def_var(budget_ncid, 'time', nf90_double, [time_dim], budget_time_var))
+    call nc_check(nf90_put_att(budget_ncid, budget_time_var, 'units', 's'))
+    call nc_check(nf90_def_var(budget_ncid, 'step', nf90_int, [time_dim], budget_step_var))
+    do measure = 1, 3
+      xtype = merge(nf90_int,nf90_double,measure == 1)
+      do category = 1, 5
+        call nc_check(nf90_def_var(budget_ncid, trim(budget_category(category))//'_'//trim(budget_measure(measure)), &
+                                   xtype, [time_dim], budget_var(measure,category)))
+        if (measure > 1) call nc_check(nf90_put_att(budget_ncid, budget_var(measure,category), 'units', 'kg'))
+      end do
+      call nc_check(nf90_def_var(budget_ncid, trim(budget_measure(measure))//'_balance_error', &
+                                 xtype, [time_dim], budget_error_var(measure)))
+      if (measure > 1) call nc_check(nf90_put_att(budget_ncid, budget_error_var(measure), 'units', 'kg'))
+    end do
+    call nc_check(nf90_def_var(budget_ncid, 'water_to_air_mass', nf90_double, [time_dim], water_to_air_var))
+    call nc_check(nf90_put_att(budget_ncid, water_to_air_var, 'units', 'kg'))
+    call nc_check(nf90_put_att(budget_ncid, water_to_air_var, 'long_name', 'Cumulative evaporation minus condensation'))
+    call nc_check(nf90_enddef(budget_ncid))
+  end subroutine open_budget
+
+  subroutine write_budget(step, model_time, births, events, air_exchange)
+    integer, intent(in) :: step, births
+    real, intent(in) :: model_time, events(3,2), air_exchange
+    real :: local(10), global(10), balance(3)
+    integer :: ierr, category, measure, start(1)
+
+    local(1:6) = reshape(events,[6])
+    local(7) = sum(droplet_water_mass(owned(radius_field,:),owned(salt_field,:)))
+    local(8) = sum(owned(salt_field,:))
+    local(9) = size(owned,2)
+    local(10) = air_exchange
+    call MPI_Allreduce(local, global, size(local), MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+    call mpi_check(ierr, 'spray and deposition budget')
+    if (.not. l_root) return
+
+    budget(:,airborne) = [global(9),global(7),global(8)]
+    if (spray_record == 1) budget(:,seeded) = budget(:,airborne)
+    budget(:,emitted) = budget(:,emitted) + real(births)* &
+                        [1.0,droplet_water_mass(particle_radius,initial_salt_mass),initial_salt_mass]
+    budget(:,deposited:lid_exit) = budget(:,deposited:lid_exit) + reshape(global(1:6),[3,2])
+    water_to_air = water_to_air + global(10)
+    balance = budget(:,seeded) + budget(:,emitted) - sum(budget(:,deposited:airborne),dim=2)
+    balance(2) = balance(2)-water_to_air
+    start = [spray_record]
+    call nc_check(nf90_put_var(budget_ncid, budget_step_var, step, start=start))
+    call nc_check(nf90_put_var(budget_ncid, budget_time_var, model_time, start=start))
+    do category = 1, 5
+      call nc_check(nf90_put_var(budget_ncid, budget_var(1,category), nint(budget(1,category)), start=start))
+      do measure = 2, 3
+        call nc_check(nf90_put_var(budget_ncid, budget_var(measure,category), budget(measure,category), start=start))
+      end do
+    end do
+    call nc_check(nf90_put_var(budget_ncid, budget_error_var(1), nint(balance(1)), start=start))
+    do measure = 2, 3
+      call nc_check(nf90_put_var(budget_ncid, budget_error_var(measure), balance(measure), start=start))
+    end do
+    call nc_check(nf90_put_var(budget_ncid, water_to_air_var, water_to_air, start=start))
+    call nc_check(nf90_sync(budget_ncid))
+    spray_record = spray_record + 1
+  end subroutine write_budget
+
   subroutine droplets_close
     integer :: ierr
     if (ncid /= -1) call nc_check(nf90_close(ncid))
+    if (budget_ncid /= -1) call nc_check(nf90_close(budget_ncid))
     if (surface_comm /= MPI_COMM_NULL) then
       call MPI_Comm_free(surface_comm, ierr)
       call mpi_check(ierr, 'freeing surface communicator')
@@ -888,7 +1092,7 @@ contains
 
   subroutine nc_check(status)
     integer, intent(in) :: status
-    if (status /= nf90_noerr) call fail('particles.nc: '//trim(nf90_strerror(status)))
+    if (status /= nf90_noerr) call fail('Droplet NetCDF: '//trim(nf90_strerror(status)))
   end subroutine nc_check
 
   subroutine mpi_check(status, operation)

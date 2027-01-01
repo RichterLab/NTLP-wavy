@@ -39,7 +39,9 @@
       namelist /particle_params/ particles_enabled,particle_count,
      +                 particle_radius,particle_interval,particle_seed,
      +                 particle_position,particle_velocity,
-     +                 particle_evaporation,particle_salinity
+     +                 particle_evaporation,particle_salinity,
+     +                 spray_enabled,spray_rate,spray_start_time,
+     +                 spray_launch_height,spray_launch_speed
 
       particle_position = ieee_value(0.0,ieee_quiet_nan)
       zw1 = 1.0
@@ -173,6 +175,8 @@ c The optional groups can appear in either order or be omitted.
      +   any(viz_j .lt. 0 .or. viz_j .gt. nyg1) .or.
      +   any(viz_k .lt. 0 .or. viz_k .gt. nzg1))
      +   call input_error('Visualization indices are outside the grid')
+      if(spray_enabled .and. .not. particles_enabled)
+     +   call input_error('spray_enabled requires particles_enabled')
       if(particles_enabled) call check_particle_inputs
       if(.not. ieee_is_finite(probe_interval) .or.
      +   .not. ieee_is_finite(probe_start_time) .or.
@@ -218,6 +222,12 @@ c Use the original plane locations when no selections were supplied.
      +                    particle_interval
                write(*,*) 'Particle evaporation and salinity: ',
      +                    particle_evaporation,particle_salinity
+               if(spray_enabled) then
+                  write(*,*) 'Spray rate (1/s), start time (s): ',
+     +                       spray_rate,spray_start_time
+                  write(*,*) 'Launch clearance (m), speed (m/s): ',
+     +                       spray_launch_height,spray_launch_speed
+               endif
             endif
          endif
       endif
@@ -234,8 +244,9 @@ c Use the original plane locations when no selections were supplied.
      +   call input_error('Wave droplets require i_move_step > 0')
       if(iti .ne. 0)
      +   call input_error('Particle checkpoint restart is unsupported')
-      if(particle_count .lt. 1)
-     +   call input_error('particle_count must be positive')
+      if(particle_count .lt. 0 .or.
+     +   (particle_count .eq. 0 .and. .not. spray_enabled))
+     +   call input_error('particle_count=0 requires spray_enabled')
       if(.not. all(ieee_is_finite([particle_radius,particle_interval,
      +        xl,yl,zl,grav])))
      +   call input_error('Particle and domain scales must be finite')
@@ -243,13 +254,26 @@ c Use the original plane locations when no selections were supplied.
      +   particle_radius .ge. 0.5*zl)
      +   call input_error('Set positive particle_interval and radius.'
      +                    //' Radius must fit between wall and lid')
-      if(particle_evaporation) then
-         if(.not. ieee_is_finite(particle_salinity) .or.
-     +      particle_salinity .le. 0.0 .or. particle_salinity .ge. 1.0)
-     +      call input_error('Particle salinity must be in (0,1)')
+      if(.not. ieee_is_finite(particle_salinity) .or.
+     +   particle_salinity .le. 0.0 .or. particle_salinity .ge. 1.0)
+     +   call input_error('Particle salinity must be in (0,1)')
+      if(spray_enabled) then
+         if(.not. all(ieee_is_finite([spray_rate,spray_start_time,
+     +                          spray_launch_height,
+     +                          spray_launch_speed])))
+     +      call input_error('Spray parameters must be finite')
+         if(spray_rate .le. 0.0 .or. spray_start_time .lt. 0.0 .or.
+     +      spray_launch_height .le. 0.0 .or.
+     +      spray_launch_height .ge. zl-2.0*particle_radius .or.
+     +      spray_launch_speed .lt. 0.0)
+     +      call input_error('Invalid spray rate, start or launch')
+         if(particle_seed .le. 0)
+     +      call input_error('Spray requires a positive particle_seed')
       endif
       particle_explicit = any(.not. ieee_is_nan(particle_position))
       if(particle_explicit) then
+         if(particle_count .eq. 0)
+     +      call input_error('Explicit seed positions need a count')
          if(particle_count .gt. max_particle_seeds)
      +      call input_error('At most 32 explicit seeds are supported')
          n = particle_count
