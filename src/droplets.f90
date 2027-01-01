@@ -7,8 +7,9 @@ module droplets
                   iys, iye, izs, ize, mxs, mxe, iy_s, iy_e, iz_s, iz_e, mx_s, mx_e, path_seed, &
                   iflat, imesh, particle_count, particle_position, particle_velocity, particle_radius, &
                   particle_seed, particle_explicit, particle_evaporation, particle_salinity, surface_pressure, iqv, &
-                  spray_enabled, spray_rate, spray_start_time, spray_launch_height, spray_launch_speed, surface_temperature
-  use con_data, only: dx, dy, grav, xl, yl, zl, t00
+                  spray_enabled, spray_multiplicity, spray_start_time, spray_launch_height, spray_launch_speed, &
+                  surface_temperature, roughness
+  use con_data, only: dx, dy, grav, xl, yl, zl, t00, ugal
   use con_stats, only: zz
   use fields, only: u, v, w, t, zgrid_u, bndy_t
   use moisture, only: humidity_reference_state, saturation_vapor_pressure, dry_air_heat_capacity, &
@@ -34,6 +35,10 @@ module droplets
   real, parameter :: vapor_gas_constant = dry_air_gas_constant / molecular_weight_ratio
   real, parameter :: water_density = 1025.0, air_dynamic_viscosity = 1.8e-5
   real, parameter :: sphere_factor = 4.0*acos(-1.0)/3.0
+  real, parameter :: stokes_factor = 2.0*water_density/(9.0*air_dynamic_viscosity)
+  real, parameter :: spray_wind_height = 10.0
+  integer, parameter :: spray_bins = 100
+  real, parameter :: spray_bin_ratio = (500.0/2.0)**(1.0/(spray_bins-1))
   integer, parameter :: seeded = 1, emitted = 2, deposited = 3, lid_exit = 4, airborne = 5
   character(len=10), parameter :: budget_category(5) = [character(len=10) :: &
     'seeded', 'emitted', 'deposited', 'lid_exit', 'airborne']
@@ -43,7 +48,7 @@ module droplets
   real, allocatable :: surface(:,:,:)
   integer :: surface_comm = MPI_COMM_NULL, surface_before = 1
   integer, public, protected :: active_particle_count = 0
-  real :: relaxation_time, initial_salt_mass, spray_owed = 0.0
+  real :: spray_owed(spray_bins) = 0.0, spray_u10 = nf90_fill_double, spray_number_flux = 0.0
   integer :: last_particle_id = 0, spray_record = 1
   integer, allocatable :: spray_seed_state(:)
   real :: budget(3,5) = 0.0, water_to_air = 0.0
@@ -52,7 +57,8 @@ module droplets
   integer :: id_var, step_var, time_var, position_var(3), velocity_var(3), radius_var, status_var, surface_var
   integer :: temperature_var, evap_var(evap_fields)
   integer :: salt_var, water_var, birth_var, budget_ncid = -1, budget_time_var, budget_step_var
-  integer :: budget_var(3,5), water_to_air_var, budget_error_var(3)
+  integer :: multiplicity_var, budget_var(3,5), water_to_air_var, budget_error_var(3)
+  integer :: spray_u10_var, spray_number_flux_var
 
 contains
 
@@ -60,7 +66,7 @@ contains
     integer, intent(in) :: step
     real, intent(in) :: model_time
     real, allocatable :: samples(:,:)
-    real :: wall_height, fluid(5), air(air_fields), initial_events(3,2)
+    real :: wall_height, fluid(5), air(air_fields), initial_events(3,2), initial_salt_mass
     integer :: rank, id, local_count, ierr
 
     if (particle_count > huge(particle_count)/sample_fields) call fail('Particle count exceeds MPI trajectory limits')
@@ -81,7 +87,9 @@ contains
       surface(:,:,3-surface_before) = surface(:,:,surface_before)
     end if
 
-    if (particle_explicit) then
+    if (particle_count == 0) then
+      allocate(owned(particle_fields,0))
+    else if (particle_explicit) then
       call initialize_explicit_seeds
     else
       call initialize_random_seeds
@@ -91,15 +99,16 @@ contains
     allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(humidity_component,merge(height_component,3,iflat == 2), &
                                                   particle_evaporation)))
 
-    relaxation_time = 2.0 * water_density * particle_radius**2 / (9.0 * air_dynamic_viscosity)
-    if (.not. ieee_is_finite(relaxation_time) .or. relaxation_time <= 0.0) then
-      call fail('Particle radius must give a finite, positive Stokes relaxation time')
-    end if
-
     local_count = size(owned,2)
-    initial_salt_mass = sphere_factor*water_density*particle_salinity*particle_radius**3
-    if (.not. ieee_is_finite(initial_salt_mass) .or. initial_salt_mass <= 0.0) call fail('Invalid initial droplet salt mass')
-    owned(salt_field,:) = initial_salt_mass
+    if (particle_count > 0) then
+      if (.not. ieee_is_finite(stokes_factor*particle_radius**2) .or. &
+          stokes_factor*particle_radius**2 <= 0.0) call fail('Invalid seeded droplet Stokes relaxation time')
+      initial_salt_mass = salt_mass_at_birth(particle_radius)
+      if (.not. ieee_is_finite(initial_salt_mass) .or. initial_salt_mass <= 0.0) then
+        call fail('Invalid initial droplet salt mass')
+      end if
+      owned(salt_field,:) = initial_salt_mass
+    end if
     owned(birth_field,:) = model_time
     allocate(samples(sample_fields,local_count))
     samples = 0.0
@@ -126,7 +135,7 @@ contains
     end if
     if (particle_count > 0) call write_samples(step, samples, particle_count)
     initial_events = 0.0
-    call write_budget(step, model_time, 0, initial_events, 0.0)
+    call write_budget(step, model_time, 0, [0.0,0.0], initial_events, 0.0)
   end subroutine droplets_init
 
   subroutine initialize_explicit_seeds
@@ -212,24 +221,36 @@ contains
     call random_seed(put=seed_values)
   end subroutine set_particle_rng
 
-  subroutine inject_spray(step, model_time, dt, births)
+  subroutine inject_spray(step, model_time, dt, births, emitted_mass)
     integer, intent(in) :: step
     real, intent(in) :: model_time, dt
     integer, intent(out) :: births
+    real, intent(out) :: emitted_mass(2)
     integer, parameter :: batch_size = 4096
-    real :: step_end, source_dt, point(3), draw(2), height, wall_speed
-    integer :: first, n, local_batch, slot, seed_size
+    real :: step_end, source_dt, point(3), draw(4), height, wall_speed, radius, salt_mass
+    real :: bin_edges(spray_bins+1), bin_flux(spray_bins), cumulative(spray_bins), total_owed
+    integer :: first, n, local_batch, slot, seed_size, bin
     integer, allocatable :: destination(:), saved_seed(:)
     real, allocatable :: batch(:,:), incoming(:,:), samples(:,:), combined(:,:)
     integer :: kept
 
+    births = 0
+    emitted_mass = 0.0
+    source_dt = spray_source_duration(model_time, dt)
+    if (source_dt <= 0.0) return
     step_end = model_time + dt
-    source_dt = max(0.0,dt-max(0.0,spray_start_time-model_time))
-    spray_owed = spray_owed + spray_rate*source_dt
-    if (.not. ieee_is_finite(spray_owed) .or. spray_owed > real(huge(births)/sample_fields)) then
-      call fail('Prescribed spray exceeds the MPI trajectory limits')
+    call sea_spray_spectrum(spray_u10, bin_edges, bin_flux)
+    spray_number_flux = sum(bin_flux)
+    spray_owed = spray_owed + bin_flux*(xl*yl/spray_multiplicity)*source_dt
+    cumulative(1) = spray_owed(1)
+    do bin = 2, spray_bins
+      cumulative(bin) = cumulative(bin-1) + spray_owed(bin)
+    end do
+    total_owed = cumulative(spray_bins)
+    if (.not. ieee_is_finite(total_owed) .or. total_owed > real(huge(births)/sample_fields)) then
+      call fail('Spray exceeds the MPI trajectory limits. Increase spray_multiplicity.')
     end if
-    births = floor(max(0.0,spray_owed + 4.0*spacing(spray_owed)))
+    births = floor(total_owed + 4.0*spacing(total_owed))
     if (births == 0) return
     if (births > huge(last_particle_id)-last_particle_id .or. &
         births > huge(births)/sample_fields-active_particle_count) call fail('Too many spray droplets or IDs')
@@ -252,15 +273,19 @@ contains
       allocate(batch(particle_fields,local_batch), destination(local_batch))
       do slot = 1, local_batch
         call random_number(draw)
+        bin = min(spray_bins, 1+count(cumulative <= draw(3)*total_owed))
+        radius = 1.0e-6*(bin_edges(bin) + draw(4)*(bin_edges(bin+1)-bin_edges(bin)))
+        salt_mass = salt_mass_at_birth(radius)
         point = [wrap(xl*draw(1),xl), wrap(yl*draw(2),yl), 0.0]
         height = surface_height(point,1.0)
         wall_speed = (height-surface_height(point,0.0))/dt
-        point(3) = height + particle_radius + spray_launch_height
-        if (point(3) <= height + particle_radius .or. point(3) >= zl-particle_radius) then
-          call fail('Prescribed spray launch does not clear the surface and lid')
+        point(3) = height + radius + spray_launch_height
+        if (point(3) <= height + radius .or. point(3) >= zl-radius) then
+          call fail('Spray launch does not clear the surface and lid')
         end if
         batch(:,slot) = [point, 0.0, 0.0, wall_speed+spray_launch_speed, real(last_particle_id+first-1+slot), &
-                         particle_radius, surface_temperature, initial_salt_mass, step_end]
+                         radius, surface_temperature, salt_mass, step_end]
+        emitted_mass = emitted_mass + [droplet_water_mass(radius,salt_mass), salt_mass]
         destination(slot) = horizontal_owner(point)
       end do
       call route_particles(batch, destination, incoming)
@@ -289,12 +314,117 @@ contains
     end if
     last_particle_id = last_particle_id + births
     active_particle_count = active_particle_count + births
-    spray_owed = spray_owed - real(births)
+    ! Carry the remaining fractional parcel with its accumulated size distribution.
+    spray_owed = spray_owed*(max(0.0,total_owed-real(births))/total_owed)
+    emitted_mass = spray_multiplicity*emitted_mass
   end subroutine inject_spray
 
-  subroutine droplets_prepare_step
-    if (active_particle_count > 0) call fill_wind_ext
+  real function spray_source_duration(model_time, dt) result(duration)
+    real, intent(in) :: model_time, dt
+    duration = max(0.0,dt-max(0.0,spray_start_time-model_time))
+  end function spray_source_duration
+
+  subroutine sea_spray_spectrum(wind, edges, flux)
+    real, intent(in) :: wind
+    real, intent(out) :: edges(spray_bins+1), flux(spray_bins)
+    real :: u10, u14, drag_coefficient, a1, a2, c1, c2, slope, r0, r80, spectrum
+    integer :: bin
+
+    ! CM1LP testcase 15: Andreas (1998), with the Ortiz-Suslow large-drop tail.
+    u10 = min(wind,50.0)
+    drag_coefficient = 1.2e-3
+    if (u10 >= 11.0) drag_coefficient = 1.0e-3*(0.49 + 0.065*u10)
+    u14 = u10*(1.0 + sqrt(drag_coefficient)*log(14.0/10.0)/0.4)
+    a1 = 10.0**(0.0676*u14 + 2.43)
+    a2 = 10.0**(0.959*sqrt(u14) - 1.476)
+    c1 = 10.0*smith_spectrum(10.0)
+    c2 = c1*37.5**1.8
+    slope = 0.0434*u10 - 5.83
+
+    ! CM1LP centers span 2 to 500 micrometers in initial wet radius.
+    do bin = 1, spray_bins+1
+      edges(bin) = 2.0*spray_bin_ratio**(real(bin)-1.5)
+    end do
+    do bin = 1, spray_bins
+      r0 = sqrt(edges(bin)*edges(bin+1))
+      r80 = 0.518*r0**0.976
+      if (r80 < 10.0) then
+        spectrum = smith_spectrum(r80)
+      else if (r80 < 37.5) then
+        spectrum = c1/r80
+      else if (r80 < 100.0) then
+        spectrum = c2*r80**(-2.8)
+      else
+        spectrum = c2*100.0**(-2.8)*(r80/100.0)**(1.025*slope)
+      end if
+      flux(bin) = 3.5*spectrum*0.506*r0**(-0.024)*(edges(bin+1)-edges(bin))
+    end do
+  contains
+    real function smith_spectrum(r)
+      real, intent(in) :: r
+      smith_spectrum = a1*exp(-3.1*log(r/2.1)**2) + a2*exp(-3.3*log(r/9.2)**2)
+    end function smith_spectrum
+  end subroutine sea_spray_spectrum
+
+  subroutine droplets_prepare_step(model_time, dt)
+    real, intent(in) :: model_time, dt
+    logical :: source_active
+
+    source_active = spray_enabled .and. spray_source_duration(model_time,dt) > 0.0
+    if (active_particle_count > 0 .or. source_active) call fill_wind_ext
+    if (source_active) call measure_spray_wind
   end subroutine droplets_prepare_step
+
+  subroutine measure_spray_wind
+    real :: wind_sum, global_wind_sum, target, wall, first_height, low_height, high_height, fraction, horizontal(2)
+    integer :: i, j, low, high, mid, ierr
+
+    if (allocated(surface)) then
+      if (maxval(surface(:,:,surface_before)) + spray_wind_height >= zl) then
+        call fail('The spray wind sampling height must lie below the lid')
+      end if
+    end if
+    wind_sum = 0.0
+    do i = mxs, mxe
+      do j = iys, iye
+        wall = 0.0
+        if (allocated(surface)) wall = surface(i,j,surface_before)
+        target = wall + spray_wind_height
+        first_height = level_height(1)
+        if (target < first_height) then
+          ! Apply the same neutral log-height dependence used at the wall.
+          fraction = log(1.0+spray_wind_height/roughness)/log(1.0+(first_height-wall)/roughness)
+          horizontal = fraction*(wind_ext(1,j,i,1:2) + [ugal,0.0])
+        else
+          low = 1
+          high = nnz
+          do while (high-low > 1)
+            mid = (low+high)/2
+            if (level_height(mid) <= target) then
+              low = mid
+            else
+              high = mid
+            end if
+          end do
+          low_height = level_height(low)
+          high_height = level_height(high)
+          fraction = min(1.0,(target-low_height)/(high_height-low_height))
+          horizontal = (1.0-fraction)*wind_ext(low,j,i,1:2) + fraction*wind_ext(high,j,i,1:2) + [ugal,0.0]
+        end if
+        wind_sum = wind_sum + norm2(horizontal)
+      end do
+    end do
+    call MPI_Allreduce(wind_sum, global_wind_sum, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+    call mpi_check(ierr, 'domain mean spray wind speed')
+    spray_u10 = global_wind_sum/(real(nnx)*real(nny))
+    if (.not. ieee_is_finite(spray_u10)) call fail('Nonfinite spray wind speed')
+  contains
+    real function level_height(k)
+      integer, intent(in) :: k
+      level_height = zz(k)
+      if (iflat == 2) level_height = wind_ext(k,j,i,height_component)
+    end function level_height
+  end subroutine measure_spray_wind
 
   subroutine gather_surface(slot)
     integer, intent(in) :: slot
@@ -317,14 +447,14 @@ contains
     real, allocatable :: next_owned(:,:)
     integer, allocatable :: destination(:)
     real :: duration, wall_height, diagnostics(evap_fields), before_water, after_water
-    real :: events(3,2), air_exchange
+    real :: events(3,2), air_exchange, weight, emitted_mass(2)
     integer :: local_samples, failures, local_totals(4), totals(4), id, state, ierr, births
 
     if (.not. ieee_is_finite(dt) .or. dt <= 0.0) call fail('Droplet step requires finite, positive dt')
     events = 0.0
     air_exchange = 0.0
     if (active_particle_count == 0 .and. .not. spray_enabled) then
-      if (snapshot) call write_budget(step, model_time+dt, 0, events, air_exchange)
+      if (snapshot) call write_budget(step, model_time+dt, 0, [0.0,0.0], events, air_exchange)
       return
     end if
     allocate(sample(sample_fields,size(owned,2)), destination(size(owned,2)))
@@ -336,8 +466,9 @@ contains
       before_water = droplet_water_mass(owned(radius_field,id), owned(salt_field,id))
       call advance_droplet(owned(:,id), dt, duration, state, wall_height, diagnostics)
       after_water = droplet_water_mass(owned(radius_field,id), owned(salt_field,id))
-      air_exchange = air_exchange + (before_water-after_water)
-      if (state /= active) events(:,state) = events(:,state) + [1.0, after_water, owned(salt_field,id)]
+      weight = particle_multiplicity(owned(id_field,id))
+      air_exchange = air_exchange + weight*(before_water-after_water)
+      if (state /= active) events(:,state) = events(:,state) + [1.0, weight*after_water, weight*owned(salt_field,id)]
       failures = failures + int(diagnostics(evap_fields))
       if (state == active) destination(id) = horizontal_owner(owned(1:3,id))
       if (snapshot .or. state /= active) then
@@ -366,9 +497,10 @@ contains
       owned = owned(:,pack([(id, id=1,size(destination))], destination == myid))
     end if
     births = 0
-    if (spray_enabled) call inject_spray(step, model_time, dt, births)
+    emitted_mass = 0.0
+    if (spray_enabled) call inject_spray(step, model_time, dt, births, emitted_mass)
     if (allocated(surface)) surface_before = 3 - surface_before
-    call write_budget(step, model_time+dt, births, events, air_exchange)
+    call write_budget(step, model_time+dt, births, emitted_mass, events, air_exchange)
   end subroutine droplets_step
 
   subroutine advance_droplet(record, dt, duration, state, wall_height, diagnostics)
@@ -386,7 +518,7 @@ contains
     temperature = record(temperature_field)
     fluid = sample_fluid(position, dt)
     diagnostics = 0.0
-    drag_time = relaxation_time
+    drag_time = stokes_factor*radius**2
     if (particle_evaporation) then
       call air_at_height(position(3), fluid(4:5), air)
       diagnostics(1:air_fields) = air
@@ -932,6 +1064,8 @@ contains
     call define_real('w', 'm s-1', velocity_var(3))
     call define_real('radius', 'm', radius_var)
     call define_real('birth_time', 's', birth_var)
+    call define_real('multiplicity', '1', multiplicity_var)
+    call nc_check(nf90_put_att(ncid, multiplicity_var, 'long_name', 'Number of physical droplets represented by this parcel'))
     call define_real('salt_mass', 'kg', salt_var)
     call define_real('water_mass', 'kg', water_var)
     call define_real('surface_height', 'm', surface_var)
@@ -991,6 +1125,7 @@ contains
     end do
     call nc_check(nf90_put_var(ncid, radius_var, gathered(radius_field,:), start=start))
     call nc_check(nf90_put_var(ncid, birth_var, gathered(birth_field,:), start=start))
+    call nc_check(nf90_put_var(ncid, multiplicity_var, particle_multiplicity(gathered(id_field,:)), start=start))
     call nc_check(nf90_put_var(ncid, salt_var, gathered(salt_field,:), start=start))
     call nc_check(nf90_put_var(ncid, water_var, &
                                droplet_water_mass(gathered(radius_field,:),gathered(salt_field,:)), start=start))
@@ -1007,6 +1142,16 @@ contains
     next_record = next_record + total
   end subroutine write_samples
 
+  elemental real function particle_multiplicity(id) result(weight)
+    real, intent(in) :: id
+    weight = merge(spray_multiplicity,1.0,id > real(particle_count))
+  end function particle_multiplicity
+
+  real function salt_mass_at_birth(radius) result(mass)
+    real, intent(in) :: radius
+    mass = sphere_factor*water_density*particle_salinity*radius**3
+  end function salt_mass_at_birth
+
   elemental real function droplet_water_mass(radius, salt_mass) result(mass)
     real, intent(in) :: radius, salt_mass
     mass = water_density*max(0.0,sphere_factor*radius**3-salt_mass/salt_density)
@@ -1018,10 +1163,26 @@ contains
     call nc_check(nf90_create(trim(path_seed)//'/spray_budget.nc', nf90_clobber, budget_ncid))
     call nc_check(nf90_put_att(budget_ncid, nf90_global, 'water_mass_definition', &
                               'Reference liquid density times wet volume minus dry salt volume'))
+    call nc_check(nf90_put_att(budget_ncid, nf90_global, 'count_definition', 'Tracked parcels'))
+    call nc_check(nf90_put_att(budget_ncid, nf90_global, 'mass_weighting', 'Physical mass summed with parcel multiplicity'))
+    if (spray_enabled) then
+      call nc_check(nf90_put_att(budget_ncid, nf90_global, 'spray_source', 'Andreas / Ortiz-Suslow (CM1LP testcase 15)'))
+      call nc_check(nf90_put_att(budget_ncid, nf90_global, 'spray_multiplicity', spray_multiplicity))
+      call nc_check(nf90_put_att(budget_ncid, nf90_global, 'spray_start_time', spray_start_time))
+      call nc_check(nf90_put_att(budget_ncid, nf90_global, 'horizontal_area', xl*yl))
+    end if
     call nc_check(nf90_def_dim(budget_ncid, 'time', nf90_unlimited, time_dim))
     call nc_check(nf90_def_var(budget_ncid, 'time', nf90_double, [time_dim], budget_time_var))
     call nc_check(nf90_put_att(budget_ncid, budget_time_var, 'units', 's'))
     call nc_check(nf90_def_var(budget_ncid, 'step', nf90_int, [time_dim], budget_step_var))
+    if (spray_enabled) then
+      call nc_check(nf90_def_var(budget_ncid, 'spray_u10', nf90_double, [time_dim], spray_u10_var))
+      call nc_check(nf90_put_att(budget_ncid, spray_u10_var, 'units', 'm s-1'))
+      call nc_check(nf90_put_att(budget_ncid, spray_u10_var, 'long_name', 'Domain mean 10 m horizontal wind speed'))
+      call nc_check(nf90_def_var(budget_ncid, 'spray_number_flux', nf90_double, [time_dim], spray_number_flux_var))
+      call nc_check(nf90_put_att(budget_ncid, spray_number_flux_var, 'units', 'm-2 s-1'))
+      call nc_check(nf90_put_att(budget_ncid, spray_number_flux_var, 'long_name', 'Physical droplet ejection number flux'))
+    end if
     do measure = 1, 3
       xtype = merge(nf90_int,nf90_double,measure == 1)
       do category = 1, 5
@@ -1039,15 +1200,15 @@ contains
     call nc_check(nf90_enddef(budget_ncid))
   end subroutine open_budget
 
-  subroutine write_budget(step, model_time, births, events, air_exchange)
+  subroutine write_budget(step, model_time, births, emitted_mass, events, air_exchange)
     integer, intent(in) :: step, births
-    real, intent(in) :: model_time, events(3,2), air_exchange
+    real, intent(in) :: model_time, emitted_mass(2), events(3,2), air_exchange
     real :: local(10), global(10), balance(3)
     integer :: ierr, category, measure, start(1)
 
     local(1:6) = reshape(events,[6])
-    local(7) = sum(droplet_water_mass(owned(radius_field,:),owned(salt_field,:)))
-    local(8) = sum(owned(salt_field,:))
+    local(7) = sum(particle_multiplicity(owned(id_field,:))*droplet_water_mass(owned(radius_field,:),owned(salt_field,:)))
+    local(8) = sum(particle_multiplicity(owned(id_field,:))*owned(salt_field,:))
     local(9) = size(owned,2)
     local(10) = air_exchange
     call MPI_Allreduce(local, global, size(local), MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -1056,8 +1217,7 @@ contains
 
     budget(:,airborne) = [global(9),global(7),global(8)]
     if (spray_record == 1) budget(:,seeded) = budget(:,airborne)
-    budget(:,emitted) = budget(:,emitted) + real(births)* &
-                        [1.0,droplet_water_mass(particle_radius,initial_salt_mass),initial_salt_mass]
+    budget(:,emitted) = budget(:,emitted) + [real(births),emitted_mass]
     budget(:,deposited:lid_exit) = budget(:,deposited:lid_exit) + reshape(global(1:6),[3,2])
     water_to_air = water_to_air + global(10)
     balance = budget(:,seeded) + budget(:,emitted) - sum(budget(:,deposited:airborne),dim=2)
@@ -1065,6 +1225,10 @@ contains
     start = [spray_record]
     call nc_check(nf90_put_var(budget_ncid, budget_step_var, step, start=start))
     call nc_check(nf90_put_var(budget_ncid, budget_time_var, model_time, start=start))
+    if (spray_enabled) then
+      call nc_check(nf90_put_var(budget_ncid, spray_u10_var, spray_u10, start=start))
+      call nc_check(nf90_put_var(budget_ncid, spray_number_flux_var, spray_number_flux, start=start))
+    end if
     do category = 1, 5
       call nc_check(nf90_put_var(budget_ncid, budget_var(1,category), nint(budget(1,category)), start=start))
       do measure = 2, 3

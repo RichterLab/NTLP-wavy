@@ -327,7 +327,7 @@ c
       last_step = it .ge. itmax .or.
      +            (tmax .gt. 0.0 .and. step_end .ge. tmax)
 c Save the velocity and its mesh before constructing the end surface.
-      if(particles_enabled) call droplets_prepare_step
+      if(particles_enabled) call droplets_prepare_step(time,dt)
       if(.not. last_step) call get_max
       if(imesh .eq. 1 .and.
      +   (.not. last_step .or. particles_enabled)) then

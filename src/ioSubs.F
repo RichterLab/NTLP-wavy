@@ -40,8 +40,9 @@
      +                 particle_radius,particle_interval,particle_seed,
      +                 particle_position,particle_velocity,
      +                 particle_evaporation,particle_salinity,
-     +                 spray_enabled,spray_rate,spray_start_time,
-     +                 spray_launch_height,spray_launch_speed
+     +                 spray_enabled,spray_multiplicity,
+     +                 spray_start_time,spray_launch_height,
+     +                 spray_launch_speed
 
       particle_position = ieee_value(0.0,ieee_quiet_nan)
       zw1 = 1.0
@@ -223,8 +224,9 @@ c Use the original plane locations when no selections were supplied.
                write(*,*) 'Particle evaporation and salinity: ',
      +                    particle_evaporation,particle_salinity
                if(spray_enabled) then
-                  write(*,*) 'Spray rate (1/s), start time (s): ',
-     +                       spray_rate,spray_start_time
+                  write(*,*) 'Andreas/Ortiz-Suslow spray start (s): ',
+     +                       spray_start_time
+                  write(*,*) 'Droplets per parcel: ',spray_multiplicity
                   write(*,*) 'Launch clearance (m), speed (m/s): ',
      +                       spray_launch_height,spray_launch_speed
                endif
@@ -247,26 +249,33 @@ c Use the original plane locations when no selections were supplied.
       if(particle_count .lt. 0 .or.
      +   (particle_count .eq. 0 .and. .not. spray_enabled))
      +   call input_error('particle_count=0 requires spray_enabled')
-      if(.not. all(ieee_is_finite([particle_radius,particle_interval,
-     +        xl,yl,zl,grav])))
+      if(.not. all(ieee_is_finite([particle_interval,xl,yl,zl,grav])))
      +   call input_error('Particle and domain scales must be finite')
-      if(particle_interval .le. 0.0 .or. particle_radius .le. 0.0 .or.
-     +   particle_radius .ge. 0.5*zl)
-     +   call input_error('Set positive particle_interval and radius.'
-     +                    //' Radius must fit between wall and lid')
+      if(particle_interval .le. 0.0)
+     +   call input_error('Set positive particle_interval')
+      if(particle_count .gt. 0) then
+         if(.not. ieee_is_finite(particle_radius) .or.
+     +      particle_radius .le. 0.0 .or. particle_radius .ge. 0.5*zl)
+     +      call input_error('Seed radius must fit in the domain')
+      endif
       if(.not. ieee_is_finite(particle_salinity) .or.
      +   particle_salinity .le. 0.0 .or. particle_salinity .ge. 1.0)
      +   call input_error('Particle salinity must be in (0,1)')
       if(spray_enabled) then
-         if(.not. all(ieee_is_finite([spray_rate,spray_start_time,
+         if(.not. all(ieee_is_finite([spray_multiplicity,
+     +                          spray_start_time,
      +                          spray_launch_height,
      +                          spray_launch_speed])))
      +      call input_error('Spray parameters must be finite')
-         if(spray_rate .le. 0.0 .or. spray_start_time .lt. 0.0 .or.
+         if(spray_multiplicity .lt. 1.0)
+     +      call input_error('Set spray_multiplicity >= 1')
+         if(zl .le. 10.0)
+     +      call input_error('Spray requires a domain taller than 10 m')
+         if(spray_start_time .lt. 0.0 .or.
      +      spray_launch_height .le. 0.0 .or.
-     +      spray_launch_height .ge. zl-2.0*particle_radius .or.
+     +      spray_launch_height .ge. zl .or.
      +      spray_launch_speed .lt. 0.0)
-     +      call input_error('Invalid spray rate, start or launch')
+     +      call input_error('Invalid spray start or launch')
          if(particle_seed .le. 0)
      +      call input_error('Spray requires a positive particle_seed')
       endif

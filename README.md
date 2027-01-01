@@ -253,7 +253,7 @@ seed position for the initial record. `contact_radius` records the radius
 used when locating contact and is zero on active records. `evaporation_failed`
 is `1` when the update ending at that record failed and `0` otherwise.
 
-### Prescribed spray and deposition
+### Andreas/Ortiz-Suslow spray and deposition
 
 Spray is off by default. For a spray-only start, set `particle_count = 0`
 and omit explicit seed positions. For example, add these settings to
@@ -262,29 +262,49 @@ and omit explicit seed positions. For example, add these settings to
 ```fortran
   particles_enabled = .true.
   particle_count = 0
-  particle_radius = 5.0e-5
   particle_seed = 42
   spray_enabled = .true.
-  spray_rate = 10.0
+  spray_multiplicity = 1.0e11
   spray_start_time = 0.0
   spray_launch_height = 0.01
   spray_launch_speed = 3.0
 ```
 
-`spray_rate` counts droplets per model second over the entire domain. The
-source accrues only the part of each timestep after `spray_start_time` and
-carries fractional births forward. Droplets are born at the step boundary
-with the common `particle_radius` and `particle_salinity`. Horizontal
-locations are uniform. The radius and `spray_launch_height` set the center's
-height above the local surface, and `spray_launch_speed` is the upward speed
-relative to the surface's vertical motion. Newborns start at the configured
-surface temperature and first advance on the next step.
+The source uses the CM1LP testcase 15 number spectrum, with the Andreas
+formulation and the Ortiz-Suslow large-drop tail. The input wind is the
+horizontal average of wind speed at 10 m above the local surface. The
+solver interpolates the resolved horizontal wind in physical height and
+uses a neutral log profile where 10 m is below the first cell center.
+The spectrum uses wind speeds up to 50 m/s and 100 logarithmically spaced
+initial wet radius bin centers from 2 to 500 µm. The solver samples wet
+radii uniformly within the selected bins. The CM1LP fit gives a nonzero
+small-droplet flux at zero wind speed.
 
-`particles.nc` includes birth time, water mass, and salt mass. Births and first contacts
-are recorded even between scheduled trajectory samples. In
-`spray_budget.nc`, seeded, emitted, deposited, and lid-exit totals are
-cumulative, while airborne values are the current inventory. Deposition uses
-the existing first-contact position, time, and post-update droplet mass.
+The domain-wide physical ejection rate is the integrated number flux times
+`xl*yl`. Each tracked spray parcel represents `spray_multiplicity` physical
+droplets. Choose that value explicitly when enabling spray. A value of 1
+tracks every physical droplet. The illustrated multiplicity is for a large
+domain and the resulting parcel rate depends on the wind and domain area.
+Remove `spray_rate` from existing namelists. `particle_count` and
+`particle_radius` apply to initial seeds, which have unit multiplicity.
+
+The source accrues over the part of each timestep after `spray_start_time`
+and carries fractional births forward. Parcels are born at the step boundary
+with uniform horizontal locations and the configured `particle_salinity`.
+The radius and `spray_launch_height` set the center's height above the local
+surface, and `spray_launch_speed` is the upward speed relative to the
+surface's vertical motion. Newborns start at the configured surface
+temperature and first advance on the next step.
+
+`particles.nc` includes birth time, multiplicity, and per-droplet water and
+salt masses. Births and first contacts are recorded even between scheduled
+trajectory samples. In `spray_budget.nc`, seeded, emitted, deposited, and lid-exit totals are
+cumulative, while airborne values are the current inventory. Count variables
+count tracked parcels, and mass variables include multiplicity.
+`spray_u10` records the uncapped mean wind used as input, and
+`spray_number_flux` records physical droplets per square meter per second.
+Before the source starts, the wind diagnostic is missing and the flux is zero.
+Deposition uses the first-contact position, time, and post-update droplet mass.
 Water mass is the reference liquid density times the volume left after
 subtracting the dry salt volume. `water_to_air_mass` is a diagnostic of
 net evaporation, with condensation contributing negatively. The count,
