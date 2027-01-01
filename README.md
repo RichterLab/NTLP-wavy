@@ -223,6 +223,36 @@ completed step reaching each `particle_interval` target in model seconds,
 and at the final completed step. A contact record is written at the
 calculated crossing time regardless of the trajectory interval.
 
+### Droplet evaporation
+
+Set `particle_evaporation = .true.` in `&particle_params` to enable the
+coupled backward-Euler radius and temperature update. The default is off.
+`particle_radius` sets the initial wet radius, and `particle_salinity`
+sets the initial salt mass per kilogram of reference liquid (default
+`0.035`). The reference liquid mass is initial volume times liquid density.
+Droplet temperature starts at the
+local air temperature. The model holds salt mass fixed and limits the
+radius to the dry salt radius.
+
+The update uses ze7's sampled potential temperature and specific humidity
+and its dry-adiabatic reference pressure at the droplet's physical height.
+The transfer law uses vapor per unit dry air mass. The fluid equations are
+Boussinesq and receive no mass, heat, or momentum from the particles.
+
+Drag and the contact search use the radius at the beginning of the particle
+step. The radius and temperature solve uses the time elapsed up to contact,
+or the full step for surviving particles. Any contact caused by growth in
+the split update is checked at the end of the step. An unsuccessful solve
+keeps the previous radius and temperature and is counted in the run log.
+
+With evaporation enabled, `particles.nc` also includes `droplet_temperature`,
+`air_temperature`, `air_pressure`, `air_specific_humidity`, `air_density`,
+`contact_radius`, and `evaporation_failed`. The `air_*` fields describe the
+air sampled for the update, at the droplet's pre-update position, or its
+seed position for the initial record. `contact_radius` records the radius
+used when locating contact and is zero on active records. `evaporation_failed`
+is `1` when the update ending at that record failed and `0` otherwise.
+
 ## Visualization slices
 
 The solver writes `viz.nc` in `path_seed`. Use `viz_i`, `viz_j`, and `viz_k` in

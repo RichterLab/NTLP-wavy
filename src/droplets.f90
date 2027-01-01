@@ -6,10 +6,12 @@ module droplets
   use pars, only: i_root, l_root, myid, ncpu_s, nnx, nny, nnz, numprocs, &
                   iys, iye, izs, ize, mxs, mxe, iy_s, iy_e, iz_s, iz_e, mx_s, mx_e, path_seed, &
                   iflat, imesh, particle_count, particle_position, particle_velocity, particle_radius, &
-                  particle_seed, particle_explicit
-  use con_data, only: dx, dy, grav, xl, yl, zl
+                  particle_seed, particle_explicit, particle_evaporation, particle_salinity, surface_pressure, iqv
+  use con_data, only: dx, dy, grav, xl, yl, zl, t00
   use con_stats, only: zz
-  use fields, only: u, v, w, zgrid_u, bndy_t
+  use fields, only: u, v, w, t, zgrid_u, bndy_t
+  use moisture, only: humidity_reference_state, saturation_vapor_pressure, dry_air_heat_capacity, &
+                      dry_air_gas_constant, molecular_weight_ratio
   implicit none
   private
   public :: droplets_init, droplets_prepare_step, droplets_step, droplets_close
@@ -19,20 +21,26 @@ module droplets
   external :: MPI_Allgatherv, MPI_Comm_split, MPI_Comm_free
 
   integer, parameter :: active = 0, wall_contact = 1, lid_contact = 2
-  ! A migration record holds position, velocity and a 32-bit ID (exact in MPI_REAL8).
-  integer, parameter :: particle_fields = 7, id_field = 7
-  integer, parameter :: sample_fields = 10, time_field = 8, status_field = 9, surface_field = 10
-  integer, parameter :: height_component = 4
+  ! Pack the 32-bit ID exactly in MPI_REAL8 along with the droplet state.
+  integer, parameter :: particle_fields = 9, id_field = 7, radius_field = 8, temperature_field = 9
+  integer, parameter :: time_field = 10, status_field = 11, surface_field = 12
+  integer, parameter :: air_fields = 4, evap_fields = 6, sample_fields = surface_field + evap_fields
+  integer, parameter :: height_component = 4, theta_component = 5, humidity_component = 6
+  integer, parameter :: air_temp = 1, air_pressure = 2, air_qv = 3, air_density = 4
+  real, parameter :: salt_density = 2160.0, salt_kappa = 1.2, surface_tension = 0.072
+  real, parameter :: latent_heat = 2.45e6, liquid_heat_capacity = 4186.0, prandtl = 0.71, schmidt = 0.60
+  real, parameter :: vapor_gas_constant = dry_air_gas_constant / molecular_weight_ratio
   real, parameter :: water_density = 1025.0, air_dynamic_viscosity = 1.8e-5
   integer, allocatable :: x_tile(:), y_tile(:)
   real, allocatable :: owned(:,:), wind_ext(:,:,:,:)
   real, allocatable :: surface(:,:,:)
   integer :: surface_comm = MPI_COMM_NULL, surface_before = 1
   integer, public, protected :: active_particle_count = 0
-  real :: relaxation_time
+  real :: relaxation_time, salt_mass_factor, dry_radius
 
   integer :: ncid = -1, next_record = 1
   integer :: id_var, step_var, time_var, position_var(3), velocity_var(3), radius_var, status_var, surface_var
+  integer :: temperature_var, evap_var(evap_fields)
 
 contains
 
@@ -40,7 +48,7 @@ contains
     integer, intent(in) :: step
     real, intent(in) :: model_time
     real, allocatable :: samples(:,:)
-    real :: wall_height
+    real :: wall_height, fluid(5), air(air_fields)
     integer :: rank, id, local_count, ierr
 
     if (particle_count > huge(particle_count)/sample_fields) call fail('Particle count exceeds MPI trajectory limits')
@@ -67,7 +75,8 @@ contains
       call initialize_random_seeds
     end if
     active_particle_count = particle_count
-    allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(height_component,3,iflat == 2)))
+    allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(humidity_component,merge(height_component,3,iflat == 2), &
+                                                  particle_evaporation)))
 
     relaxation_time = 2.0 * water_density * particle_radius**2 / (9.0 * air_dynamic_viscosity)
     if (.not. ieee_is_finite(relaxation_time) .or. relaxation_time <= 0.0) then
@@ -76,7 +85,15 @@ contains
 
     local_count = size(owned,2)
     allocate(samples(sample_fields,local_count))
-    samples(1:particle_fields,:) = owned
+    samples = 0.0
+    if (particle_evaporation) then
+      salt_mass_factor = water_density*particle_salinity*particle_radius**3
+      dry_radius = (salt_mass_factor/salt_density)**(1.0/3.0)
+      if (.not. ieee_is_finite(dry_radius) .or. dry_radius <= 0.0 .or. dry_radius >= particle_radius) then
+        call fail('Particle radius and salinity must give a finite, positive dry radius below the initial radius')
+      end if
+      call fill_wind_ext
+    end if
     samples(time_field,:) = model_time
     samples(status_field,:) = real(active)
     do id = 1, local_count
@@ -85,7 +102,14 @@ contains
         call fail('Particle seed centers must clear the initial surface and lid by more than one radius')
       end if
       samples(surface_field,id) = wall_height
+      if (particle_evaporation) then
+        fluid = sample_fluid(owned(1:3,id), 1.0)
+        call air_at_height(owned(3,id), fluid(4:5), air)
+        owned(temperature_field,id) = air(air_temp)
+        samples(surface_field+1:surface_field+air_fields,id) = air
+      end if
     end do
+    samples(1:particle_fields,:) = owned
     if (l_root) call open_trajectories
     call write_samples(step, samples, particle_count)
   end subroutine droplets_init
@@ -101,7 +125,7 @@ contains
       point(2) = wrap(point(2), yl)
       if (horizontal_owner(point) /= myid) cycle
       local_count = local_count + 1
-      seeds(:,local_count) = [point, particle_velocity(:,id), real(id)]
+      seeds(:,local_count) = [point, particle_velocity(:,id), real(id), particle_radius, 0.0]
     end do
     owned = seeds(:,1:local_count)
   end subroutine initialize_explicit_seeds
@@ -146,7 +170,7 @@ contains
           point = [wrap(xl*draw(1),xl), wrap(yl*draw(2),yl), lower + (upper-lower)*draw(3)]
           if (point(3) > surface_height(point,0.0) + particle_radius .and. point(3) < upper) exit
         end do
-        batch(:,slot) = [point, 0.0, 0.0, 0.0, real(first+slot-1)]
+        batch(:,slot) = [point, 0.0, 0.0, 0.0, real(first+slot-1), particle_radius, 0.0]
         destination(slot) = horizontal_owner(point)
       end do
       call route_particles(batch, destination, incoming)
@@ -188,28 +212,33 @@ contains
     real, allocatable :: sample(:,:)
     real, allocatable :: next_owned(:,:)
     integer, allocatable :: destination(:)
-    real :: duration, wall_height
-    integer :: local_samples, local_totals(3), totals(3), id, state, ierr
+    real :: duration, wall_height, diagnostics(evap_fields)
+    integer :: local_samples, failures, local_totals(4), totals(4), id, state, ierr
 
     if (active_particle_count == 0) return
     if (.not. ieee_is_finite(dt) .or. dt <= 0.0) call fail('Droplet step requires finite, positive dt')
     allocate(sample(sample_fields,size(owned,2)), destination(size(owned,2)))
     if (allocated(surface) .and. imesh == 1) call gather_surface(3-surface_before)
     local_samples = 0
+    failures = 0
     destination = -1
     do id = 1, size(owned,2)
-      call advance_droplet(owned(1:3,id), owned(4:6,id), dt, duration, state, wall_height)
+      call advance_droplet(owned(:,id), dt, duration, state, wall_height, diagnostics)
+      failures = failures + int(diagnostics(evap_fields))
       if (state == active) destination(id) = horizontal_owner(owned(1:3,id))
       if (snapshot .or. state /= active) then
         local_samples = local_samples + 1
-        sample(:,local_samples) = [owned(:,id), model_time + duration, real(state), wall_height]
+        sample(:,local_samples) = [owned(:,id), model_time + duration, real(state), wall_height, diagnostics]
       end if
     end do
     if (allocated(surface)) surface_before = 3 - surface_before
 
-    local_totals = [count(destination >= 0), local_samples, count(destination >= 0 .and. destination /= myid)]
+    local_totals = [count(destination >= 0), local_samples, count(destination >= 0 .and. destination /= myid), failures]
     call MPI_Allreduce(local_totals, totals, size(totals), MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
     call mpi_check(ierr, 'active droplet and trajectory counts')
+    if (l_root .and. totals(4) > 0) then
+      write(error_unit,'(a,i0,a,i0)') 'Droplet evaporation failures at step ', step, ': ', totals(4)
+    end if
     if (totals(2) > 0) call write_samples(step, sample(:,1:local_samples), totals(2))
     active_particle_count = totals(1)
     if (active_particle_count == 0) then
@@ -223,30 +252,44 @@ contains
     end if
   end subroutine droplets_step
 
-  subroutine advance_droplet(position, velocity, dt, duration, state, wall_height)
-    real, intent(inout) :: position(3), velocity(3)
+  subroutine advance_droplet(record, dt, duration, state, wall_height, diagnostics)
+    real, intent(inout) :: record(particle_fields)
     real, intent(in) :: dt
-    real, intent(out) :: duration, wall_height
+    real, intent(out) :: duration, wall_height, diagnostics(evap_fields)
     integer, intent(out) :: state
-    real :: wind(3), displacement(3), endpoint(3), fraction, denominator, wall_fraction
+    real :: position(3), velocity(3), fluid(5), displacement(3), endpoint(3), fraction, denominator, wall_fraction
+    real :: radius, temperature, drag_time, air(air_fields)
+    logical :: converged
 
-    wind = sample_wind(position, dt)
-    ! NTLP-flat's split update uses the old velocity for the position.
+    position = record(1:3)
+    velocity = record(4:6)
+    radius = record(radius_field)
+    temperature = record(temperature_field)
+    fluid = sample_fluid(position, dt)
+    diagnostics = 0.0
+    drag_time = relaxation_time
+    if (particle_evaporation) then
+      call air_at_height(position(3), fluid(4:5), air)
+      diagnostics(1:air_fields) = air
+      drag_time = 2.0 * (water_density + salt_mass_factor/radius**3)*radius**2 / (9.0*air_dynamic_viscosity)
+    end if
+
+    ! Sweep the old radius along the explicit position segment.
     displacement = dt * velocity
     endpoint = position + displacement
     if (.not. all(ieee_is_finite(endpoint))) call fail('Nonfinite droplet position')
     state = active
     fraction = 1.0
-    if (endpoint(3) >= zl - particle_radius) then
+    if (endpoint(3) >= zl - radius) then
       state = lid_contact
-      fraction = (zl - particle_radius - position(3)) / displacement(3)
+      fraction = (zl - radius - position(3)) / displacement(3)
     end if
     fraction = min(1.0, max(0.0, fraction))
     if (allocated(surface)) then
-      wall_fraction = first_wave_contact(position, displacement, fraction)
+      wall_fraction = first_wave_contact(position, displacement, fraction, radius)
     else
       wall_fraction = -1.0
-      if (endpoint(3) <= particle_radius) wall_fraction = (particle_radius - position(3)) / displacement(3)
+      if (endpoint(3) <= radius) wall_fraction = (radius - position(3)) / displacement(3)
     end if
     if (wall_fraction >= 0.0 .and. wall_fraction <= fraction) then
       state = wall_contact
@@ -256,16 +299,141 @@ contains
     position(1) = wrap(position(1), xl)
     position(2) = wrap(position(2), yl)
     wall_height = surface_height(position, fraction)
-    if (state == wall_contact) position(3) = wall_height + particle_radius
-    if (state == lid_contact) position(3) = zl - particle_radius
+    if (state == wall_contact) position(3) = wall_height + radius
+    if (state == lid_contact) position(3) = zl - radius
+    if (state /= active) diagnostics(5) = radius
     duration = fraction * dt
 
-    ! Backward Euler for linear Stokes drag, shortened to contact when needed.
-    denominator = relaxation_time + duration
-    velocity = (relaxation_time / denominator) * &
-      (velocity + duration * [0.0, 0.0, -grav]) + (duration / denominator) * wind
+    ! Freeze the updated velocity while solving radius and temperature.
+    denominator = drag_time + duration
+    velocity = (drag_time / denominator) * &
+      (velocity + duration * [0.0, 0.0, -grav]) + (duration / denominator) * fluid(1:3)
     if (.not. all(ieee_is_finite(velocity))) call fail('Nonfinite droplet velocity')
+    if (particle_evaporation .and. duration > 0.0) then
+      call evaporate_droplet(radius, temperature, norm2(fluid(1:3)-velocity), air, duration, converged)
+      if (.not. converged) diagnostics(evap_fields) = 1.0
+      if (state == active) then
+        ! Growth can bring a surviving drop into contact at the split step boundary.
+        if (position(3) <= wall_height + radius) then
+          state = wall_contact
+          position(3) = wall_height + radius
+        else if (position(3) >= zl - radius) then
+          state = lid_contact
+          position(3) = zl - radius
+        end if
+        if (state /= active) diagnostics(5) = radius
+      end if
+    end if
+    record(1:6) = [position, velocity]
+    record(radius_field:temperature_field) = [radius, temperature]
   end subroutine advance_droplet
+
+  subroutine air_at_height(height, scalars, air)
+    real, intent(in) :: height, scalars(2)
+    real, intent(out) :: air(air_fields)
+    real :: exner, gas_constant
+
+    if (height >= dry_air_heat_capacity*t00/grav) call fail('Droplet is above the dry-adiabatic reference state')
+    call humidity_reference_state(height, surface_pressure, grav, t00, air(air_pressure), exner)
+    if (.not. all(ieee_is_finite(scalars))) call fail('Nonfinite air scalars sampled by a droplet')
+    air(air_temp) = scalars(1)*exner
+    ! The transported scalar can undershoot zero. Use dry air in that limit.
+    air(air_qv) = max(0.0,scalars(2))
+    if (air(air_temp) <= 273.15-243.04 .or. air(air_qv) >= 1.0) call fail('Invalid droplet air state')
+    gas_constant = dry_air_gas_constant*(1.0-air(air_qv)) + vapor_gas_constant*air(air_qv)
+    air(air_density) = air(air_pressure)/(gas_constant*air(air_temp))
+    if (.not. all(ieee_is_finite(air)) .or. air(air_density) <= 0.0) call fail('Invalid droplet air density')
+  end subroutine air_at_height
+
+  subroutine evaporate_droplet(radius, temperature, slip_speed, air, dt, converged)
+    real, intent(inout) :: radius, temperature
+    real, intent(in) :: slip_speed, air(air_fields), dt
+    logical, intent(out) :: converged
+    real :: old_radius, old_temperature, lower, upper, candidate, residual, new_temperature
+    real :: kinematic_viscosity, dry_density, mixing_ratio, tolerance, saturation_air
+    integer :: iteration
+
+    converged = .false.
+    old_radius = radius
+    old_temperature = temperature
+    kinematic_viscosity = air_dynamic_viscosity/air(air_density)
+    dry_density = air(air_density)*(1.0-air(air_qv))
+    mixing_ratio = air(air_qv)/(1.0-air(air_qv))
+    saturation_air = saturation_vapor_pressure(air(air_temp))
+    tolerance = 1.0e-10*old_radius
+
+    candidate = old_radius
+    call evaluate(candidate, residual, new_temperature)
+    if (abs(residual) > tolerance) then
+      if (residual > 0.0) then
+        lower = dry_radius
+        upper = old_radius
+        call evaluate(lower, residual, new_temperature)
+        ! Salt is conserved. If the root lies below the dry radius, use the dry limit.
+        if (residual >= 0.0) then
+          candidate = dry_radius
+          if (new_temperature > 0.0 .and. ieee_is_finite(new_temperature)) then
+            radius = candidate
+            temperature = new_temperature
+            converged = .true.
+          end if
+          return
+        end if
+      else
+        lower = old_radius
+        upper = min(2.0*old_radius,0.5*zl)
+        do iteration = 1, 60
+          call evaluate(upper, residual, new_temperature)
+          if (residual >= 0.0 .or. upper >= 0.5*zl) exit
+          upper = min(2.0*upper,0.5*zl)
+        end do
+        if (residual < 0.0) return
+      end if
+
+      do iteration = 1, 80
+        candidate = lower + 0.5*(upper-lower)
+        call evaluate(candidate, residual, new_temperature)
+        if (abs(residual) <= tolerance) exit
+        if (candidate == lower .or. candidate == upper) exit
+        if (residual < 0.0) then
+          lower = candidate
+        else
+          upper = candidate
+        end if
+      end do
+    end if
+
+    if (.not. all(ieee_is_finite([residual,new_temperature]))) return
+    if (abs(residual) > tolerance .or. new_temperature <= 0.0) return
+    radius = candidate
+    temperature = new_temperature
+    converged = .true.
+  contains
+    subroutine evaluate(r, residual_value, tp)
+      real, intent(in) :: r
+      real, intent(out) :: residual_value, tp
+      real :: reynolds, nusselt, sherwood, sensible, transfer, surface_mixing_ratio, exponent
+
+      reynolds = 2.0*r*slip_speed/kinematic_viscosity
+      nusselt = 2.0 + 0.6*sqrt(reynolds)*prandtl**(1.0/3.0)
+      sherwood = 2.0 + 0.6*sqrt(reynolds)*schmidt**(1.0/3.0)
+      sensible = 1.5*nusselt*air_dynamic_viscosity*dry_air_heat_capacity / &
+                 (water_density*prandtl*liquid_heat_capacity*r**2)
+      ! NTLP-flat's implicit heat residual uses the same radius tendency as the mass residual.
+      ! Substitute (r-old_radius)/dt to solve that heat equation exactly at each trial radius.
+      tp = (old_temperature + dt*sensible*air(air_temp) + &
+            3.0*latent_heat*(r-old_radius)/(liquid_heat_capacity*r))/(1.0+dt*sensible)
+      surface_mixing_ratio = 0.0
+      if (tp > 0.0) then
+        exponent = latent_heat/vapor_gas_constant*(1.0/air(air_temp)-1.0/tp) + &
+                   2.0*surface_tension/(vapor_gas_constant*water_density*r*tp) - &
+                   salt_kappa*(dry_radius/r)**3
+        surface_mixing_ratio = saturation_air*exp(exponent)/(vapor_gas_constant*tp*dry_density)
+      end if
+      transfer = 0.5*sherwood*dry_density*kinematic_viscosity/(schmidt*water_density*r)
+      residual_value = r-old_radius - dt*transfer*(mixing_ratio-surface_mixing_ratio)
+    end subroutine evaluate
+  end subroutine evaporate_droplet
 
   subroutine route_particles(records, destination, next_owned)
     real, intent(in) :: records(:,:)
@@ -371,13 +539,13 @@ contains
     height = (1.0-fraction)*start_height + fraction*end_height
   end function surface_height
 
-  real function first_wave_contact(point, displacement, limit) result(hit)
-    real, intent(in) :: point(3), displacement(3), limit
+  real function first_wave_contact(point, displacement, limit, radius) result(hit)
+    real, intent(in) :: point(3), displacement(3), limit, radius
     real :: left, right, next_x, next_y, x, y, root, coefficients(0:3)
     integer :: i, j, dir_x, dir_y
 
     hit = -1.0
-    if (point(3) - surface_height(point,0.0) <= particle_radius) then
+    if (point(3) - surface_height(point,0.0) <= radius) then
       hit = 0.0
       return
     end if
@@ -396,7 +564,7 @@ contains
       if (dir_y /= 0) next_y = (real(j-1+max(0,dir_y))*dy - point(2))/displacement(2)
       right = min(next_x,next_y,limit)
       if (right > left) then
-        call clearance_polynomial(point, displacement, i, j, left, right, coefficients)
+        call clearance_polynomial(point, displacement, i, j, left, right, radius, coefficients)
         root = first_polynomial_crossing(coefficients)
         if (root >= 0.0) then
           hit = left + root*(right-left)
@@ -409,8 +577,8 @@ contains
     end do
   end function first_wave_contact
 
-  subroutine clearance_polynomial(point, delta, i, j, left, right, coefficients)
-    real, intent(in) :: point(3), delta(3), left, right
+  subroutine clearance_polynomial(point, delta, i, j, left, right, radius, coefficients)
+    real, intent(in) :: point(3), delta(3), left, right, radius
     integer, intent(in) :: i, j
     real, intent(out) :: coefficients(0:3)
     integer :: ix(2), iy(2)
@@ -439,7 +607,7 @@ contains
     hy1 = h1(1,2)-h1(1,1)
     hxy1 = h1(2,2)-h1(1,2)-hx1
 
-    coefficients(0) = point(3) + left*delta(3) - particle_radius - bilinear(h0,x0,y0)
+    coefficients(0) = point(3) + left*delta(3) - radius - bilinear(h0,x0,y0)
     coefficients(1) = span*delta(3) - bilinear(h1,x0,y0) - sx*(hx0+y0*hxy0) - sy*(hy0+x0*hxy0)
     coefficients(2) = -sx*(hx1+y0*hxy1) - sy*(hy1+x0*hxy1) - sx*sy*hxy0
     coefficients(3) = -sx*sy*hxy1
@@ -522,6 +690,11 @@ contains
     call fill_component(v, 2)
     call fill_component(w, 3)
     if (iflat == 2) call fill_component(zgrid_u, height_component)
+    if (particle_evaporation) then
+      if (iflat == 0) wind_ext(:,:,:,height_component) = 0.0
+      call fill_component(t(:,:,1,izs-1:ize+1), theta_component)
+      call fill_component(t(:,:,iqv,izs-1:ize+1), humidity_component)
+    end if
     deallocate(native, column)
 
     nx_tiles = numprocs/ncpu_s
@@ -560,10 +733,10 @@ contains
     end subroutine fill_component
   end subroutine fill_wind_ext
 
-  function sample_wind(point, dt) result(wind)
+  function sample_fluid(point, dt) result(fluid)
     real, intent(in) :: point(3), dt
-    real :: wind(3), wx(2), wy(2), wz(2), x, y, fraction, height, lower_z, upper_z
-    real :: first_center, wall_height, wall_speed
+    real :: fluid(5), wx(2), wy(2), wz(2), x, y, fraction, height, lower_z, upper_z
+    real :: first_center, wall_height, wall_speed, weight
     integer :: i, j, lower, upper, mid, a, b, c
 
     call horizontal_cell(point, i, j, x, y)
@@ -586,11 +759,15 @@ contains
     upper_z = level_height(upper)
     fraction = (height - lower_z) / (upper_z - lower_z)
     wz = [1.0-fraction, fraction]
-    wind = 0.0
+    fluid = 0.0
     do c = 1, 2
       do b = 1, 2
         do a = 1, 2
-          wind = wind + (wx(a)*wy(b)*wz(c))*wind_ext(lower+c-1,j+b-1,i+a-1,1:3)
+          weight = wx(a)*wy(b)*wz(c)
+          fluid(1:3) = fluid(1:3) + weight*wind_ext(lower+c-1,j+b-1,i+a-1,1:3)
+          if (particle_evaporation) then
+            fluid(4:5) = fluid(4:5) + weight*wind_ext(lower+c-1,j+b-1,i+a-1,theta_component:humidity_component)
+          end if
         end do
       end do
     end do
@@ -599,7 +776,7 @@ contains
       wall_height = surface_height(point, 0.0)
       wall_speed = (surface_height(point, 1.0) - wall_height)/dt
       fraction = min(1.0,max(0.0,(point(3)-wall_height)/(first_center-wall_height)))
-      wind(3) = (1.0-fraction)*wall_speed + fraction*wind(3)
+      fluid(3) = (1.0-fraction)*wall_speed + fraction*fluid(3)
     end if
   contains
     real function level_height(k)
@@ -608,7 +785,7 @@ contains
       ! The halo is stored in (height, y, x, component) order.
       if (iflat == 2) level_height = bilinear(wind_ext(k,j:j+1,i:i+1,height_component), y, x)
     end function level_height
-  end function sample_wind
+  end function sample_fluid
 
   subroutine open_trajectories
     integer :: obs_dim
@@ -633,6 +810,18 @@ contains
     call define_real('w', 'm s-1', velocity_var(3))
     call define_real('radius', 'm', radius_var)
     call define_real('surface_height', 'm', surface_var)
+    if (particle_evaporation) then
+      call nc_check(nf90_put_att(ncid, nf90_global, 'particle_salinity', particle_salinity))
+      call define_real('droplet_temperature', 'K', temperature_var)
+      call define_real('air_temperature', 'K', evap_var(1))
+      call define_real('air_pressure', 'Pa', evap_var(2))
+      call define_real('air_specific_humidity', 'kg kg-1', evap_var(3))
+      call define_real('air_density', 'kg m-3', evap_var(4))
+      call define_real('contact_radius', 'm', evap_var(5))
+      call nc_check(nf90_def_var(ncid, 'evaporation_failed', nf90_int, [obs_dim], evap_var(6)))
+      call nc_check(nf90_put_att(ncid, evap_var(6), 'flag_values', [0,1]))
+      call nc_check(nf90_put_att(ncid, evap_var(6), 'flag_meanings', 'no_failure step_failed'))
+    end if
     call nc_check(nf90_def_var(ncid, 'status', nf90_int, [obs_dim], status_var))
     call nc_check(nf90_put_att(ncid, status_var, 'flag_values', [active, wall_contact, lid_contact]))
     call nc_check(nf90_put_att(ncid, status_var, 'flag_meanings', 'active wall_contact lid_contact'))
@@ -674,9 +863,16 @@ contains
       call nc_check(nf90_put_var(ncid, position_var(axis), gathered(axis,:), start=start))
       call nc_check(nf90_put_var(ncid, velocity_var(axis), gathered(axis+3,:), start=start))
     end do
-    call nc_check(nf90_put_var(ncid, radius_var, spread(particle_radius, 1, total), start=start))
+    call nc_check(nf90_put_var(ncid, radius_var, gathered(radius_field,:), start=start))
     call nc_check(nf90_put_var(ncid, surface_var, gathered(surface_field,:), start=start))
     call nc_check(nf90_put_var(ncid, status_var, int(gathered(status_field,:)), start=start))
+    if (particle_evaporation) then
+      call nc_check(nf90_put_var(ncid, temperature_var, gathered(temperature_field,:), start=start))
+      do axis = 1, evap_fields-1
+        call nc_check(nf90_put_var(ncid, evap_var(axis), gathered(surface_field+axis,:), start=start))
+      end do
+      call nc_check(nf90_put_var(ncid, evap_var(evap_fields), int(gathered(sample_fields,:)), start=start))
+    end if
     call nc_check(nf90_sync(ncid))
     next_record = next_record + total
   end subroutine write_samples

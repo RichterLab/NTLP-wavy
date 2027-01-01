@@ -38,7 +38,8 @@
      +                 probe_i,probe_j,height_above_wave
       namelist /particle_params/ particles_enabled,particle_count,
      +                 particle_radius,particle_interval,particle_seed,
-     +                 particle_position,particle_velocity
+     +                 particle_position,particle_velocity,
+     +                 particle_evaporation,particle_salinity
 
       particle_position = ieee_value(0.0,ieee_quiet_nan)
       zw1 = 1.0
@@ -215,6 +216,8 @@ c Use the original plane locations when no selections were supplied.
      +                    particle_count,particle_radius,particle_seed
                write(*,*) 'Particle output interval (s): ',
      +                    particle_interval
+               write(*,*) 'Particle evaporation and salinity: ',
+     +                    particle_evaporation,particle_salinity
             endif
          endif
       endif
@@ -240,6 +243,11 @@ c Use the original plane locations when no selections were supplied.
      +   particle_radius .ge. 0.5*zl)
      +   call input_error('Set positive particle_interval and radius.'
      +                    //' Radius must fit between wall and lid')
+      if(particle_evaporation) then
+         if(.not. ieee_is_finite(particle_salinity) .or.
+     +      particle_salinity .le. 0.0 .or. particle_salinity .ge. 1.0)
+     +      call input_error('Particle salinity must be in (0,1)')
+      endif
       particle_explicit = any(.not. ieee_is_nan(particle_position))
       if(particle_explicit) then
          if(particle_count .gt. max_particle_seeds)

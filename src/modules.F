@@ -37,8 +37,10 @@ c ----------------------------------------------------------------------
       integer, parameter :: max_particle_seeds = 32
       logical :: particles_enabled = .false., msave_particles = .false.
       logical :: particle_explicit = .false.
+      logical :: particle_evaporation = .false.
       integer :: particle_count = 0, particle_seed = 1
       real :: particle_interval = 1.0, particle_radius = 50.0e-6,
+     +        particle_salinity = 0.035,
      +        particle_position(3,max_particle_seeds) = 0.0,
      +        particle_velocity(3,max_particle_seeds) = 0.0
 c
@@ -146,6 +148,8 @@ c ----------------------------------------------------------------------
       private
       public :: saturation_specific_humidity, rh,
      +          humidity_reference_state, dry_air_heat_capacity,
+     +          saturation_vapor_pressure, dry_air_gas_constant,
+     +          molecular_weight_ratio,
      +          buoyancy_temperature, virtual_temperature_increment,
      +          buoyancy_scalar_flux
       real, parameter :: dry_air_gas_constant = 287.05,
