@@ -9,7 +9,8 @@ c
       use viz_io, only: viz_write, viz_close
       use probe_io, only: probe_open, probe_write, probe_close
       use droplets, only: droplets_init, droplets_prepare_step,
-     +                    droplets_step, droplets_close
+     +                    droplets_step, droplets_close,
+     +                    active_particle_count
       include 'mpif.h'
       real :: step_end, restart_dt
       logical :: last_step
@@ -271,9 +272,9 @@ c --------- solve for pressure
 c
       call psolver(istage)
       if(l_root .and. istage .eq. 1) then
-         write(output_unit,'(a,i0,a,es12.5,a,i0,a,f14.6,a)')
+         write(output_unit,'(a,i0,a,es12.5,a,i0,a,f14.6,a,i0)')
      +      'it=',it,', dt=',dt,' s, p_iter=',int(p_iter),
-     +      ', time=',time,' s'
+     +      ', time=',time,' s, npart=',active_particle_count
          flush(output_unit)
       endif
 c     call chk_div

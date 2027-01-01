@@ -28,7 +28,7 @@ module droplets
   real, allocatable :: owned(:,:), wind_ext(:,:,:,:)
   real, allocatable :: surface(:,:,:)
   integer :: surface_comm = MPI_COMM_NULL, surface_before = 1
-  logical :: have_particles = .false.
+  integer, public, protected :: active_particle_count = 0
   real :: relaxation_time
 
   integer :: ncid = -1, next_record = 1
@@ -66,7 +66,7 @@ contains
     else
       call initialize_random_seeds
     end if
-    have_particles = .true.
+    active_particle_count = particle_count
     allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(height_component,3,iflat == 2)))
 
     relaxation_time = 2.0 * water_density * particle_radius**2 / (9.0 * air_dynamic_viscosity)
@@ -165,7 +165,7 @@ contains
   end subroutine initialize_random_seeds
 
   subroutine droplets_prepare_step
-    if (have_particles) call fill_wind_ext
+    if (active_particle_count > 0) call fill_wind_ext
   end subroutine droplets_prepare_step
 
   subroutine gather_surface(slot)
@@ -191,7 +191,7 @@ contains
     real :: duration, wall_height
     integer :: local_samples, local_totals(3), totals(3), id, state, ierr
 
-    if (.not. have_particles) return
+    if (active_particle_count == 0) return
     if (.not. ieee_is_finite(dt) .or. dt <= 0.0) call fail('Droplet step requires finite, positive dt')
     allocate(sample(sample_fields,size(owned,2)), destination(size(owned,2)))
     if (allocated(surface) .and. imesh == 1) call gather_surface(3-surface_before)
@@ -211,8 +211,8 @@ contains
     call MPI_Allreduce(local_totals, totals, size(totals), MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
     call mpi_check(ierr, 'active droplet and trajectory counts')
     if (totals(2) > 0) call write_samples(step, sample(:,1:local_samples), totals(2))
-    have_particles = totals(1) > 0
-    if (.not. have_particles) then
+    active_particle_count = totals(1)
+    if (active_particle_count == 0) then
       deallocate(owned, wind_ext)
       if (allocated(surface)) deallocate(surface)
     else if (totals(3) > 0) then
