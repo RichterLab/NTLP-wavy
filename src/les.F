@@ -8,8 +8,11 @@ c
       use netcdf_io, only: history_open, history_write, history_close
       use viz_io, only: viz_write, viz_close
       use probe_io, only: probe_open, probe_write, probe_close
-      use droplets, only: droplets_init, droplets_step, droplets_close
+      use droplets, only: droplets_init, droplets_prepare_step,
+     +                    droplets_step, droplets_close
       include 'mpif.h'
+      real :: step_end, restart_dt
+      logical :: last_step
 c
 c ------------- definition of internal flags
 c
@@ -135,6 +138,7 @@ c
       call get_units
       call gridd
       call setcon
+      restart_dt = 0.0
 c
 c -------------- scratch run
 c
@@ -163,6 +167,7 @@ c
       else
          igrdr = 3
          call restart
+         restart_dt = dt
          call setup(it)
          call mesh
          call get_max
@@ -184,7 +189,7 @@ c
       tzero = time
       call get_dt(it)
  9000 continue
-      call set_sav(it,iti)
+      call set_sav(it,iti,restart_dt)
 c
 c --------- specially designed surface cooling routine
 c           for gabls run
@@ -317,33 +322,36 @@ c
      +   call history_write(it)
  8999 continue
 c
+      step_end = time + dt
+      last_step = it .ge. itmax .or.
+     +            (tmax .gt. 0.0 .and. step_end .ge. tmax)
+c Save the velocity and its mesh before constructing the end surface.
+      if(particles_enabled) call droplets_prepare_step
+      if(.not. last_step) call get_max
+      if(imesh .eq. 1 .and.
+     +   (.not. last_step .or. particles_enabled)) then
+         t_stage3 = step_end
+         call new_mesh(dt)
+         call grid_speed(dt)
+         call get_orbit
+      endif
       if(particles_enabled) call droplets_step(it,time,dt,
-     +   msave_particles .or. it .ge. itmax .or.
-     +   (tmax .gt. 0.0 .and. time+dt .ge. tmax))
+     +   msave_particles .or. last_step)
 c
-c Check the completed step time before get_dt updates dt.
-      if(tmax .gt. 0.0 .and. time+dt .ge. tmax) then
-         if(l_root) write(*,*) 'Reached tmax at ',time+dt,
+      if(tmax .gt. 0.0 .and. step_end .ge. tmax) then
+         if(l_root) write(*,*) 'Reached tmax at ',step_end,
      +                        ' s, step ',it
          go to 99000
       endif
       if(it .ge. itmax) then
          if(l_root) write(*,*) 'Reached itmax at step ',it,
-     +                        ', model time ',time+dt,' s'
+     +                        ', model time ',step_end,' s'
          go to 99000
       endif
-      call get_max
+c
+c Start the next step at the completed time before selecting its dt.
+      time = step_end
       call get_dt(it)
-c
-c --------- check for moving grid at the next time
-c
-      if(imesh .eq. 1) then
-         t_stage3 = time + dt
-         call new_mesh(it)
-         call grid_speed(it)
-         call get_orbit
-      endif
-c
       go to 9000
 c
 99000 continue

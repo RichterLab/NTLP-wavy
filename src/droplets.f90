@@ -1,41 +1,45 @@
 module droplets
   use iso_fortran_env, only: error_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_INTEGER, MPI_REAL8, MPI_SUM, MPI_SUCCESS, MPI_STATUS_SIZE
+  use mpi, only: MPI_Abort, MPI_COMM_WORLD, MPI_COMM_NULL, MPI_INTEGER, MPI_REAL8, MPI_SUM, MPI_SUCCESS, MPI_STATUS_SIZE
   use netcdf
   use pars, only: i_root, l_root, myid, ncpu_s, nnx, nny, nnz, numprocs, &
                   iys, iye, izs, ize, mxs, mxe, iy_s, iy_e, iz_s, iz_e, mx_s, mx_e, path_seed, &
-                  particle_count, particle_position, particle_velocity, particle_radius
+                  iflat, imesh, particle_count, particle_position, particle_velocity, particle_radius
   use con_data, only: dx, dy, grav, xl, yl, zl
   use con_stats, only: zz
-  use fields, only: u, v, w
+  use fields, only: u, v, w, zgrid_u, bndy_t
   implicit none
   private
-  public :: droplets_init, droplets_step, droplets_close
+  public :: droplets_init, droplets_prepare_step, droplets_step, droplets_close
 
   ! Intel MPI's mpi module may omit these interfaces. Use the external Fortran bindings.
   external :: MPI_Allreduce, MPI_Alltoall, MPI_Alltoallv, MPI_Gather, MPI_Gatherv, MPI_Sendrecv
+  external :: MPI_Allgatherv, MPI_Comm_split, MPI_Comm_free
 
   integer, parameter :: active = 0, wall_contact = 1, lid_contact = 2
   ! A migration record holds position, velocity and a 32-bit ID (exact in MPI_REAL8).
   integer, parameter :: particle_fields = 7, id_field = 7
-  integer, parameter :: sample_fields = 9, time_field = 8, status_field = 9
+  integer, parameter :: sample_fields = 10, time_field = 8, status_field = 9, surface_field = 10
+  integer, parameter :: height_component = 4
   real, parameter :: water_density = 1025.0, air_dynamic_viscosity = 1.8e-5
   integer, allocatable :: x_tile(:), y_tile(:)
   real, allocatable :: owned(:,:), wind_ext(:,:,:,:)
+  real, allocatable :: surface(:,:,:)
+  integer :: surface_comm = MPI_COMM_NULL, surface_before = 1
   logical :: have_particles = .false.
   real :: relaxation_time
 
   integer :: ncid = -1, next_record = 1
-  integer :: id_var, step_var, time_var, position_var(3), velocity_var(3), radius_var, status_var
+  integer :: id_var, step_var, time_var, position_var(3), velocity_var(3), radius_var, status_var, surface_var
 
 contains
 
   subroutine droplets_init(step, model_time)
     integer, intent(in) :: step
     real, intent(in) :: model_time
-    real :: seeds(particle_fields,particle_count), samples(sample_fields,particle_count), point(3)
-    integer :: rank, id, local_count
+    real :: seeds(particle_fields,particle_count), samples(sample_fields,particle_count), point(3), wall_height
+    integer :: rank, id, local_count, ierr
 
     allocate(x_tile(nnx), y_tile(nny))
     do rank = 0, numprocs-1, ncpu_s
@@ -44,6 +48,14 @@ contains
     do rank = 0, ncpu_s-1
       y_tile(iy_s(rank):iy_e(rank)) = rank
     end do
+    if (iflat == 2) then
+      ! The fluid surface is replicated across vertical slabs. Gather within each slab.
+      call MPI_Comm_split(MPI_COMM_WORLD, myid/ncpu_s, myid, surface_comm, ierr)
+      call mpi_check(ierr, 'surface communicator')
+      allocate(surface(nnx,nny,2))
+      call gather_surface(surface_before)
+      surface(:,:,3-surface_before) = surface(:,:,surface_before)
+    end if
 
     local_count = 0
     do id = 1, particle_count
@@ -51,12 +63,17 @@ contains
       point(1) = wrap(point(1), xl)
       point(2) = wrap(point(2), yl)
       if (horizontal_owner(point) /= myid) cycle
+      wall_height = surface_height(point, 0.0)
+      if (point(3) <= wall_height + particle_radius .or. point(3) >= zl - particle_radius) then
+        call fail('Particle seed centers must clear the initial surface and lid by more than one radius')
+      end if
       local_count = local_count + 1
       seeds(:,local_count) = [point, particle_velocity(:,id), real(id)]
+      samples(surface_field,local_count) = wall_height
     end do
     owned = seeds(:,1:local_count)
     have_particles = .true.
-    allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,3))
+    allocate(wind_ext(nnz,iys:iye+1,mxs:mxe+1,merge(height_component,3,iflat == 2)))
 
     relaxation_time = 2.0 * water_density * particle_radius**2 / (9.0 * air_dynamic_viscosity)
     if (.not. ieee_is_finite(relaxation_time) .or. relaxation_time <= 0.0) then
@@ -70,29 +87,47 @@ contains
     call write_samples(step, samples(:,1:local_count), particle_count)
   end subroutine droplets_init
 
+  subroutine droplets_prepare_step
+    if (have_particles) call fill_wind_ext
+  end subroutine droplets_prepare_step
+
+  subroutine gather_surface(slot)
+    integer, intent(in) :: slot
+    integer :: rank, ierr, counts(0:ncpu_s-1), offsets(0:ncpu_s-1)
+
+    do rank = 0, ncpu_s-1
+      counts(rank) = nnx * (iy_e(rank) - iy_s(rank) + 1)
+      offsets(rank) = nnx * (iy_s(rank) - 1)
+    end do
+    call MPI_Allgatherv(bndy_t(:,:,2), counts(mod(myid,ncpu_s)), MPI_REAL8, &
+                        surface(:,:,slot), counts, offsets, MPI_REAL8, surface_comm, ierr)
+    call mpi_check(ierr, 'wave surface gather')
+  end subroutine gather_surface
+
   subroutine droplets_step(step, model_time, dt, snapshot)
     integer, intent(in) :: step
     real, intent(in) :: model_time, dt
     logical, intent(in) :: snapshot
     real, allocatable :: sample(:,:)
     integer, allocatable :: destination(:)
-    real :: duration
+    real :: duration, wall_height
     integer :: local_samples, local_totals(3), totals(3), id, state, ierr
 
     if (.not. have_particles) return
     if (.not. ieee_is_finite(dt) .or. dt <= 0.0) call fail('Droplet step requires finite, positive dt')
     allocate(sample(sample_fields,size(owned,2)), destination(size(owned,2)))
-    call fill_wind_ext
+    if (allocated(surface) .and. imesh == 1) call gather_surface(3-surface_before)
     local_samples = 0
     destination = -1
     do id = 1, size(owned,2)
-      call advance_droplet(owned(1:3,id), owned(4:6,id), dt, duration, state)
+      call advance_droplet(owned(1:3,id), owned(4:6,id), dt, duration, state, wall_height)
       if (state == active) destination(id) = horizontal_owner(owned(1:3,id))
       if (snapshot .or. state /= active) then
         local_samples = local_samples + 1
-        sample(:,local_samples) = [owned(:,id), model_time + duration, real(state)]
+        sample(:,local_samples) = [owned(:,id), model_time + duration, real(state), wall_height]
       end if
     end do
+    if (allocated(surface)) surface_before = 3 - surface_before
 
     local_totals = [count(destination >= 0), local_samples, count(destination >= 0 .and. destination /= myid)]
     call MPI_Allreduce(local_totals, totals, size(totals), MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -101,6 +136,7 @@ contains
     have_particles = totals(1) > 0
     if (.not. have_particles) then
       deallocate(owned, wind_ext)
+      if (allocated(surface)) deallocate(surface)
     else if (totals(3) > 0) then
       call migrate(destination)
     else if (any(destination < 0)) then
@@ -108,32 +144,41 @@ contains
     end if
   end subroutine droplets_step
 
-  subroutine advance_droplet(position, velocity, dt, duration, state)
+  subroutine advance_droplet(position, velocity, dt, duration, state, wall_height)
     real, intent(inout) :: position(3), velocity(3)
     real, intent(in) :: dt
-    real, intent(out) :: duration
+    real, intent(out) :: duration, wall_height
     integer, intent(out) :: state
-    real :: wind(3), displacement(3), endpoint(3), fraction, denominator
+    real :: wind(3), displacement(3), endpoint(3), fraction, denominator, wall_fraction
 
-    wind = sample_wind(position)
+    wind = sample_wind(position, dt)
     ! NTLP-flat's split update uses the old velocity for the position.
     displacement = dt * velocity
     endpoint = position + displacement
     if (.not. all(ieee_is_finite(endpoint))) call fail('Nonfinite droplet position')
     state = active
     fraction = 1.0
-    if (endpoint(3) <= particle_radius) then
-      state = wall_contact
-      fraction = (particle_radius - position(3)) / displacement(3)
-    else if (endpoint(3) >= zl - particle_radius) then
+    if (endpoint(3) >= zl - particle_radius) then
       state = lid_contact
       fraction = (zl - particle_radius - position(3)) / displacement(3)
     end if
     fraction = min(1.0, max(0.0, fraction))
-    position(1:2) = position(1:2) + fraction * displacement(1:2)
+    if (allocated(surface)) then
+      wall_fraction = first_wave_contact(position, displacement, fraction)
+    else
+      wall_fraction = -1.0
+      if (endpoint(3) <= particle_radius) wall_fraction = (particle_radius - position(3)) / displacement(3)
+    end if
+    if (wall_fraction >= 0.0 .and. wall_fraction <= fraction) then
+      state = wall_contact
+      fraction = wall_fraction
+    end if
+    position = position + fraction * displacement
     position(1) = wrap(position(1), xl)
     position(2) = wrap(position(2), yl)
-    position(3) = min(zl - particle_radius, max(particle_radius, endpoint(3)))
+    wall_height = surface_height(position, fraction)
+    if (state == wall_contact) position(3) = wall_height + particle_radius
+    if (state == lid_contact) position(3) = zl - particle_radius
     duration = fraction * dt
 
     ! Backward Euler for linear Stokes drag, shortened to contact when needed.
@@ -213,15 +258,190 @@ contains
     if (index < node_count .and. coordinate >= real(index)*increment) index = index + 1
   end function lower_node
 
+  subroutine horizontal_cell(point, i, j, x, y)
+    real, intent(in) :: point(3)
+    integer, intent(out) :: i, j
+    real, intent(out) :: x, y
+
+    i = lower_node(point(1), dx, nnx)
+    j = lower_node(point(2), dy, nny)
+    x = min(1.0, max(0.0, (point(1) - real(i-1)*dx)/dx))
+    y = min(1.0, max(0.0, (point(2) - real(j-1)*dy)/dy))
+  end subroutine horizontal_cell
+
+  real function bilinear(corners, x, y) result(value)
+    real, intent(in) :: corners(2,2), x, y
+
+    value = (1.0-y)*((1.0-x)*corners(1,1) + x*corners(2,1)) + &
+                   y*((1.0-x)*corners(1,2) + x*corners(2,2))
+  end function bilinear
+
+  real function surface_height(point, fraction) result(height)
+    real, intent(in) :: point(3), fraction
+    real :: x, y, start_height, end_height
+    integer :: i, j, ix(2), iy(2)
+
+    height = 0.0
+    if (.not. allocated(surface)) return
+    call horizontal_cell(point, i, j, x, y)
+    ix = [i, 1+modulo(i,nnx)]
+    iy = [j, 1+modulo(j,nny)]
+    start_height = bilinear(surface(ix,iy,surface_before), x, y)
+    end_height = bilinear(surface(ix,iy,3-surface_before), x, y)
+    height = (1.0-fraction)*start_height + fraction*end_height
+  end function surface_height
+
+  real function first_wave_contact(point, displacement, limit) result(hit)
+    real, intent(in) :: point(3), displacement(3), limit
+    real :: left, right, next_x, next_y, x, y, root, coefficients(0:3)
+    integer :: i, j, dir_x, dir_y
+
+    hit = -1.0
+    if (point(3) - surface_height(point,0.0) <= particle_radius) then
+      hit = 0.0
+      return
+    end if
+
+    ! Follow the unwrapped segment one horizontal grid cell at a time.
+    call horizontal_cell(point, i, j, x, y)
+    dir_x = 0
+    dir_y = 0
+    if (displacement(1) /= 0.0) dir_x = int(sign(1.0,displacement(1)))
+    if (displacement(2) /= 0.0) dir_y = int(sign(1.0,displacement(2)))
+    left = 0.0
+    do while (left < limit)
+      next_x = huge(1.0)
+      next_y = huge(1.0)
+      if (dir_x /= 0) next_x = (real(i-1+max(0,dir_x))*dx - point(1))/displacement(1)
+      if (dir_y /= 0) next_y = (real(j-1+max(0,dir_y))*dy - point(2))/displacement(2)
+      right = min(next_x,next_y,limit)
+      if (right > left) then
+        call clearance_polynomial(point, displacement, i, j, left, right, coefficients)
+        root = first_polynomial_crossing(coefficients)
+        if (root >= 0.0) then
+          hit = left + root*(right-left)
+          return
+        end if
+        left = right
+      end if
+      if (next_x <= right) i = i + dir_x
+      if (next_y <= right) j = j + dir_y
+    end do
+  end function first_wave_contact
+
+  subroutine clearance_polynomial(point, delta, i, j, left, right, coefficients)
+    real, intent(in) :: point(3), delta(3), left, right
+    integer, intent(in) :: i, j
+    real, intent(out) :: coefficients(0:3)
+    integer :: ix(2), iy(2)
+    real :: x0, y0, x1, y1, sx, sy, span, start(2,2), change(2,2), h0(2,2), h1(2,2)
+    real :: hx0, hy0, hxy0, hx1, hy1, hxy1
+
+    ix = [1+modulo(i-1,nnx), 1+modulo(i,nnx)]
+    iy = [1+modulo(j-1,nny), 1+modulo(j,nny)]
+    x0 = min(1.0,max(0.0,(point(1) + left*delta(1) - real(i-1)*dx)/dx))
+    y0 = min(1.0,max(0.0,(point(2) + left*delta(2) - real(j-1)*dy)/dy))
+    x1 = min(1.0,max(0.0,(point(1) + right*delta(1) - real(i-1)*dx)/dx))
+    y1 = min(1.0,max(0.0,(point(2) + right*delta(2) - real(j-1)*dy)/dy))
+    sx = x1-x0
+    sy = y1-y0
+    span = right-left
+
+    ! Bilinear in x,y and linear in time gives a cubic along the segment.
+    start = surface(ix,iy,surface_before)
+    change = surface(ix,iy,3-surface_before) - start
+    h0 = start + left*change
+    h1 = span*change
+    hx0 = h0(2,1)-h0(1,1)
+    hy0 = h0(1,2)-h0(1,1)
+    hxy0 = h0(2,2)-h0(1,2)-hx0
+    hx1 = h1(2,1)-h1(1,1)
+    hy1 = h1(1,2)-h1(1,1)
+    hxy1 = h1(2,2)-h1(1,2)-hx1
+
+    coefficients(0) = point(3) + left*delta(3) - particle_radius - bilinear(h0,x0,y0)
+    coefficients(1) = span*delta(3) - bilinear(h1,x0,y0) - sx*(hx0+y0*hxy0) - sy*(hy0+x0*hxy0)
+    coefficients(2) = -sx*(hx1+y0*hxy1) - sy*(hy1+x0*hxy1) - sx*sy*hxy0
+    coefficients(3) = -sx*sy*hxy1
+  end subroutine clearance_polynomial
+
+  real function first_polynomial_crossing(c) result(hit)
+    real, intent(in) :: c(0:3)
+    real :: a, b, d, scale, discriminant, q, roots(2), cuts(3), lo, hi, mid, tol, end_value
+    integer :: n, i, iteration
+
+    hit = -1.0
+    tol = 16.0*epsilon(1.0)*max(1.0,maxval(abs(c)))
+    if (value(0.0) <= 0.0) then
+      hit = 0.0
+      return
+    end if
+
+    ! Split the cubic at extrema so an interior hit is found even if both ends clear.
+    a = 3.0*c(3)
+    b = 2.0*c(2)
+    d = c(1)
+    scale = max(abs(a),abs(b),abs(d))
+    roots = -1.0
+    if (scale > 0.0) then
+      a = a/scale
+      b = b/scale
+      d = d/scale
+      if (abs(a) <= epsilon(1.0)) then
+        if (abs(b) > epsilon(1.0)) roots(1) = -d/b
+      else
+        discriminant = b*b - 4.0*a*d
+        if (discriminant >= 0.0) then
+          q = -0.5*(b + sign(sqrt(discriminant),b))
+          roots(1) = q/a
+          if (q /= 0.0) roots(2) = d/q
+        end if
+      end if
+    end if
+    roots = [minval(roots),maxval(roots)]
+    n = count(roots > 0.0 .and. roots < 1.0)
+    cuts(1:n) = pack(roots, roots > 0.0 .and. roots < 1.0)
+    cuts(n+1) = 1.0
+
+    lo = 0.0
+    do i = 1, n+1
+      hi = cuts(i)
+      end_value = value(hi)
+      if (abs(end_value) <= tol) then
+        hit = hi
+        return
+      else if (end_value < 0.0) then
+        do iteration = 1, digits(1.0)
+          mid = 0.5*(lo+hi)
+          if (mid == lo .or. mid == hi) exit
+          if (value(mid) <= 0.0) then
+            hi = mid
+          else
+            lo = mid
+          end if
+        end do
+        hit = hi
+        return
+      end if
+      lo = hi
+    end do
+  contains
+    real function value(s)
+      real, intent(in) :: s
+      value = ((c(3)*s+c(2))*s+c(1))*s+c(0)
+    end function value
+  end function first_polynomial_crossing
+
   subroutine fill_wind_ext
     real, allocatable :: native(:,:,:), column(:,:,:), send_buffer(:,:,:), recv_buffer(:,:,:)
-    integer :: x_block, y_block, prev_x, next_x, prev_y, next_y, nx_tiles, ierr
+    integer :: x_block, y_block, prev_x, next_x, prev_y, next_y, nx_tiles, ierr, components
     integer :: status(MPI_STATUS_SIZE)
 
     allocate(native(nnx,iys:iye,izs-1:ize+1), column(0:nnz+1,iys:iye,mxs:mxe))
     call fill_component(u, 1)
     call fill_component(v, 2)
     call fill_component(w, 3)
+    if (iflat == 2) call fill_component(zgrid_u, height_component)
     deallocate(native, column)
 
     nx_tiles = numprocs/ncpu_s
@@ -233,7 +453,8 @@ contains
     next_y = x_block*ncpu_s + modulo(y_block+1,ncpu_s)
 
     ! The lower stencil node belongs to this tile. Only the upper edges are needed.
-    allocate(send_buffer(nnz,iys:iye,3), recv_buffer(nnz,iys:iye,3))
+    components = size(wind_ext,4)
+    allocate(send_buffer(nnz,iys:iye,components), recv_buffer(nnz,iys:iye,components))
     send_buffer = wind_ext(:,iys:iye,mxs,:)
     call MPI_Sendrecv(send_buffer, size(send_buffer), MPI_REAL8, prev_x, 71, &
                       recv_buffer, size(recv_buffer), MPI_REAL8, next_x, 71, MPI_COMM_WORLD, status, ierr)
@@ -242,7 +463,7 @@ contains
     deallocate(send_buffer, recv_buffer)
 
     ! Including the x halo in the y exchange fills the diagonal corner too.
-    allocate(send_buffer(nnz,mxs:mxe+1,3), recv_buffer(nnz,mxs:mxe+1,3))
+    allocate(send_buffer(nnz,mxs:mxe+1,components), recv_buffer(nnz,mxs:mxe+1,components))
     send_buffer = wind_ext(:,iys,:,:)
     call MPI_Sendrecv(send_buffer, size(send_buffer), MPI_REAL8, prev_y, 72, &
                       recv_buffer, size(recv_buffer), MPI_REAL8, next_y, 72, MPI_COMM_WORLD, status, ierr)
@@ -259,42 +480,54 @@ contains
     end subroutine fill_component
   end subroutine fill_wind_ext
 
-  function sample_wind(point) result(wind)
-    real, intent(in) :: point(3)
-    real :: wind(3), wx(2), wy(2), wz(2), fraction, height
+  function sample_wind(point, dt) result(wind)
+    real, intent(in) :: point(3), dt
+    real :: wind(3), wx(2), wy(2), wz(2), x, y, fraction, height, lower_z, upper_z
+    real :: first_center, wall_height, wall_speed
     integer :: i, j, lower, upper, mid, a, b, c
 
-    i = lower_node(point(1), dx, nnx)
-    j = lower_node(point(2), dy, nny)
-    fraction = min(1.0, max(0.0, (point(1) - real(i-1)*dx)/dx))
-    wx = [1.0-fraction, fraction]
-    fraction = min(1.0, max(0.0, (point(2) - real(j-1)*dy)/dy))
-    wy = [1.0-fraction, fraction]
+    call horizontal_cell(point, i, j, x, y)
+    wx = [1.0-x, x]
+    wy = [1.0-y, y]
 
-    height = min(zz(nnz), max(zz(1), point(3)))
+    first_center = level_height(1)
+    height = min(level_height(nnz), max(first_center, point(3)))
     lower = 1
     upper = nnz
     do while (upper - lower > 1)
       mid = (lower + upper)/2
-      if (zz(mid) <= height) then
+      if (level_height(mid) <= height) then
         lower = mid
       else
         upper = mid
       end if
     end do
-    fraction = (height - zz(lower)) / (zz(upper) - zz(lower))
+    lower_z = level_height(lower)
+    upper_z = level_height(upper)
+    fraction = (height - lower_z) / (upper_z - lower_z)
     wz = [1.0-fraction, fraction]
     wind = 0.0
     do c = 1, 2
       do b = 1, 2
         do a = 1, 2
-          wind = wind + (wx(a)*wy(b)*wz(c))*wind_ext(lower+c-1,j+b-1,i+a-1,:)
+          wind = wind + (wx(a)*wy(b)*wz(c))*wind_ext(lower+c-1,j+b-1,i+a-1,1:3)
         end do
       end do
     end do
-    ! The flat wall is impermeable. Continue tangential velocity from the first center.
-    ! At the lid, continue all components from the last center.
-    wind(3) = wind(3) * min(1.0, point(3)/zz(1))
+    ! Continue horizontal velocity from the first center and blend w to the wall speed.
+    if (point(3) < first_center) then
+      wall_height = surface_height(point, 0.0)
+      wall_speed = (surface_height(point, 1.0) - wall_height)/dt
+      fraction = min(1.0,max(0.0,(point(3)-wall_height)/(first_center-wall_height)))
+      wind(3) = (1.0-fraction)*wall_speed + fraction*wind(3)
+    end if
+  contains
+    real function level_height(k)
+      integer, intent(in) :: k
+      level_height = zz(k)
+      ! The halo is stored in (height, y, x, component) order.
+      if (iflat == 2) level_height = bilinear(wind_ext(k,j:j+1,i:i+1,height_component), y, x)
+    end function level_height
   end function sample_wind
 
   subroutine open_trajectories
@@ -313,6 +546,7 @@ contains
     call define_real('v', 'm s-1', velocity_var(2))
     call define_real('w', 'm s-1', velocity_var(3))
     call define_real('radius', 'm', radius_var)
+    call define_real('surface_height', 'm', surface_var)
     call nc_check(nf90_def_var(ncid, 'status', nf90_int, [obs_dim], status_var))
     call nc_check(nf90_put_att(ncid, status_var, 'flag_values', [active, wall_contact, lid_contact]))
     call nc_check(nf90_put_att(ncid, status_var, 'flag_meanings', 'active wall_contact lid_contact'))
@@ -355,13 +589,19 @@ contains
       call nc_check(nf90_put_var(ncid, velocity_var(axis), gathered(axis+3,:), start=start))
     end do
     call nc_check(nf90_put_var(ncid, radius_var, spread(particle_radius, 1, total), start=start))
+    call nc_check(nf90_put_var(ncid, surface_var, gathered(surface_field,:), start=start))
     call nc_check(nf90_put_var(ncid, status_var, int(gathered(status_field,:)), start=start))
     call nc_check(nf90_sync(ncid))
     next_record = next_record + total
   end subroutine write_samples
 
   subroutine droplets_close
+    integer :: ierr
     if (ncid /= -1) call nc_check(nf90_close(ncid))
+    if (surface_comm /= MPI_COMM_NULL) then
+      call MPI_Comm_free(surface_comm, ierr)
+      call mpi_check(ierr, 'freeing surface communicator')
+    end if
   end subroutine droplets_close
 
   subroutine nc_check(status)

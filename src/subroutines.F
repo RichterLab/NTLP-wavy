@@ -6193,7 +6193,7 @@ c --------------------
  8000 format(' in MESH: trouble writing file ',i5,'  myid = ',i5)
       end
 
-      subroutine new_mesh(it)
+      subroutine new_mesh(mesh_dt)
 c
 c ---------- get a new mesh at time step t_stage3
 c
@@ -6203,6 +6203,7 @@ c
       use con_data
       use con_stats
       include 'mpif.h'
+      real, intent(in) :: mesh_dt
       logical there
       real fs(nnx,iys:iye), fr(nnx,iys:iye)
       integer istatus(mpi_status_size)
@@ -6302,7 +6303,7 @@ c
         if(izs == 1) then
            do j=iys,iye
            do i=1,nnx
-              hdot_t(i,j,2) = (bndy_t(i,j,2) - bndy_t(i,j,1))/dt
+              hdot_t(i,j,2) = (bndy_t(i,j,2) - bndy_t(i,j,1))/mesh_dt
            enddo
            enddo
         endif
@@ -6591,7 +6592,7 @@ c
       return
       end
 
-      subroutine grid_speed(it)
+      subroutine grid_speed(mesh_dt)
 c
 c ---------- get grid speeds for the mesh at t = t_stage3
 c
@@ -6600,18 +6601,19 @@ c
       use fftwk
       use con_data
       use con_stats
+      real, intent(in) :: mesh_dt
       real fs(nnx,iys:iye), fr(nnx,iys:iye), rh(nnz)
       real gt(0:nnz+1,iys:iye,mxs:mxe)
       include 'mpif.h'
       integer istatus(mpi_status_size)
 c
-c ------- a full dt step for gm
+c ------- elapsed time between the two mesh states
 c
-      gami = 1.0/dt
+      gami = 1.0/mesh_dt
 c
       do j=iys,iye
       do i=1,nnx
-         hdot_t(i,j,2) = (bndy_t(i,j,2) - bndy_t(i,j,1))/dt
+         hdot_t(i,j,2) = (bndy_t(i,j,2) - bndy_t(i,j,1))/mesh_dt
       enddo
       enddo
       if(imesh == 0) then

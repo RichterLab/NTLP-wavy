@@ -214,8 +214,10 @@ c Use the original plane locations when no selections were supplied.
       subroutine check_particle_inputs
       integer :: n
 
-      if(icase .ne. mabl_case .or. iflat .ne. 0)
-     +   call input_error('Seeded droplets require icase=1, iflat=0')
+      if(icase .ne. mabl_case)
+     +   call input_error('Seeded droplets require icase=1')
+      if(iflat .eq. 2 .and. i_move_step .lt. 1)
+     +   call input_error('Wave droplets require i_move_step > 0')
       if(iti .ne. 0)
      +   call input_error('Particle checkpoint restart is unsupported')
       if(particle_count .lt. 1 .or.
@@ -233,9 +235,6 @@ c Use the original plane locations when no selections were supplied.
      +   .not. all(ieee_is_finite(particle_velocity(:,1:n))))
      +   call input_error('Particle seed positions and velocities '
      +                    //'must be finite')
-      if(any(particle_position(3,1:n) .le. particle_radius) .or.
-     +   any(particle_position(3,1:n) .ge. zl-particle_radius))
-     +   call input_error('Particle seed centers must clear both walls')
       end subroutine check_particle_inputs
 
       subroutine check_initial_humidity(qv)
@@ -331,46 +330,16 @@ c The RK stages apply the actual boundary conditions.
       enddo
       end
 
-      subroutine set_sav(it,istart)
-c
-c --------- time stepping layout
-c
-c ----------------------------------------------------------------------
-c      it-1          it             it+1
-c       0 ----------> 1               2
-c       *             *               *
-c             dt             dt1             dt_new
-c     time
-c ----------------------------------------------------------------------
-c
-c                it-1 = 1 ---------> it=2           3
-c                     *               *             *
-c                         dt = dt1       dt1 = dt_new
-c                                                update dt_new from it = 1
-c                    time
-c ----------------------------------------------------------------------
-c
-c --------- dt  = current increment between [it-1,it]
-c           dt1 = next increment between [it,it+1]
-c           dt_new from flow field at end of current it+1 step
+      subroutine set_sav(it,istart,restart_dt)
+c Schedule output over the interval from time to time + dt.
 c
       use pars
       use fields
       use con_data
       use con_stats
 c
-      real :: step_end, latest_step_end
-      save latest_step_end
-c
-      if(it .ne. istart) then
-c
-c ---------- increment time if not first time through
-c
-         time=time+dt
-      else
-c The initial clock is zero or the end time restored from a checkpoint.
-         latest_step_end = time
-      endif
+      real, intent(in) :: restart_dt
+      real :: step_end, mesh_dt
 c
       if(istart .eq. 0) then
          dt1 = dt_new
@@ -378,13 +347,9 @@ c
 c
       it=it+1
 c
-c     dt    = dt1
-c     dt1   = dt_new
       mnout = (mod(it,imean).eq.0).or. (it.eq.1)
       micut = (mod(it,itcut).eq.0)
 c
-c Track the latest step end so a change in dt cannot repeat
-c or skip a target between two completed steps.
       step_end = time + dt
       mhis = output_due(ihst,history_start_time)
       msave_v = output_due(iviz,viz_start_time)
@@ -392,7 +357,6 @@ c or skip a target between two completed steps.
       msave = output_due(itape,checkpoint_start_time)
       if(particles_enabled)
      +   msave_particles = output_due(particle_interval,0.0)
-      latest_step_end = max(latest_step_end,step_end)
       if(msave) then
          itn=itn+1
          call get_output_filenames
@@ -413,8 +377,8 @@ c
 c -------- first time thru set W = grid speed everywhere
 c
         imesh    = 1
-        t_zero   = time - dt
-        t_stage2 = time - dt
+        t_zero   = time
+        t_stage2 = time
         call start_mesh(it,0)
 c
 c ------- gm should be small and wf is the initial condition
@@ -429,13 +393,15 @@ c
 c
       elseif(it .gt. i_move_step .and. imesh .eq. 0) then
 c
-c ---------- restart with moving grid
+c Reconstruct the last mesh interval with the checkpoint's timestep.
 c
-        t_stage2 = time - dt
+        mesh_dt = dt
+        if(restart_dt .gt. 0.0) mesh_dt = restart_dt
+        t_stage2 = time - mesh_dt
         call start_mesh(it,1)
         t_stage3 = time
-        call new_mesh(it)
-        call grid_speed(it)
+        call new_mesh(mesh_dt)
+        call grid_speed(mesh_dt)
         call get_orbit
         imesh    = 1
       endif
@@ -457,7 +423,7 @@ c
       if(interval .le. 0.0) return
 
 c Compare interval counts with a few ulps of tolerance at a boundary.
-      before = latest_step_end / interval
+      before = time / interval
       after = step_end / interval
       first = start_time / interval
       after = aint(after + 2.0*spacing(after))

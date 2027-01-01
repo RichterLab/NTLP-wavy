@@ -40,7 +40,8 @@ flow fields and starts the clock at zero using the geometry and forcing in
 `params.in`. Set `path_seed` to a fresh output directory for histories,
 slices, and checkpoints, and create that directory before launch. The
 Imelda-based spectrum uses `i_spec = 2`. Set the delay and duration in
-seconds with `wave_ramp_delay` and `wave_ramp_duration`.
+seconds with `wave_ramp_delay` and `wave_ramp_duration`. The ramp clock
+starts at the beginning of `i_move_step` for both fixed and adaptive timesteps.
 
 For a flat start from prescribed profiles, clear both `path_ran` and
 `path_res`, set `iti = 0`, `iflat = 0`, and `i_move_step = -1`, and choose
@@ -149,14 +150,16 @@ When updating an older `params.in`, remove `itstr`, `it_his`, and `it_viz`.
 Convert the old interval values from steps to seconds when choosing the
 new settings. `itmax` and `imean` still count steps.
 
-## Seeded droplets over a flat wall
+## Seeded droplets
 
 Particles are disabled by default. To enable a few fixed-size droplets,
 append `&particle_params` after `&wave_params` in the external `params.in`.
 If `&probe_params` is also present, either optional group can come first.
-Use `icase = 1`, `iflat = 0`, and `i_move_step = -1`. Both profile starts and starts from
-`path_ran` are supported with `iti = 0`. Particle-enabled checkpoint
-continuation requires future particle checkpoint support.
+Use `icase = 1` and `iti = 0`. For a flat wall, set `iflat = 0` and
+`i_move_step = -1`. For a directional ramp, use the flat `path_ran` volume
+and wave settings described above. Set `ifix_dt = 0` for adaptive timesteps
+or `ifix_dt = 1` for fixed timesteps. Particle-enabled checkpoint continuation
+requires future particle checkpoint support.
 
 ```fortran
 &particle_params
@@ -183,14 +186,21 @@ density of `1025 kg m-3`, and downward gravity. The sampler uses Cartesian
 velocity from the completed fluid step. MPI ranks transpose the velocity
 into full-height horizontal tiles and exchange the edges and corner needed
 for local trilinear interpolation. Ranks store and advance their own droplets
-and transfer records when droplets cross tile boundaries. Below the first
-cell center, the sampled vertical velocity goes linearly to zero at the wall.
-The horizontal components there and all components above the last center use
-the nearest center values. First wall or lid contact ends a trajectory.
+and transfer records when droplets cross tile boundaries. On the ramp the
+sampler uses physical cell-center heights from the mesh used by the fluid step.
+Below the first cell center, the sampled vertical velocity blends linearly to
+the wall's vertical speed. The horizontal components there and all components
+above the last center use the nearest center values.
+
+First wall or lid contact ends a trajectory. For a wave, wall contact uses
+vertical clearance equal to the radius. The contact search follows the
+droplet across horizontal cells and uses bilinear surface height in `x,y`
+with linear interpolation between the step's start and end surfaces.
 
 The solver replaces `particles.nc` under `path_seed` on an enabled fresh
 start. The file contains one row per observation, with `particle_id`,
-`step`, `time`, position `x,y,z`, velocity `u,v,w`, `radius`, and `status`.
+`step`, `time`, position `x,y,z`, velocity `u,v,w`, `radius`, `surface_height`,
+and `status`. The surface height is evaluated at the recorded position and time.
 Status values are `0` for active, `1` for wall contact, and `2` for lid
 contact. Active tracks are sampled at initialization, on the first
 completed step reaching each `particle_interval` target in model seconds,
